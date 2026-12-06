@@ -1,6 +1,6 @@
 # HwFee English
 
-整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.12` / `versionCode 13`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航为基于 `io.github.kyant0:backdrop` 实现的 Compose 液态玻璃标签栏。
+整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.13` / `versionCode 14`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航为基于 `io.github.kyant0:backdrop` 实现的 Compose 液态玻璃标签栏。
 
 ## 核心能力
 
@@ -22,8 +22,7 @@
 
 ```text
 HwFee-English/
-├── AGENTS.md                  # AI 协作规范、UI 令牌、原生玻璃栏与 Apple HIG 指引
-├── HANDOFF.md                 # 当前状态、未完成的真机验证清单、签名与风险边界
+├── AGENTS.md                  # AI 协作规范、设计 Token 与操作边界
 ├── package.json               # Web 测试与 Android 构建脚本入口
 ├── web/                       # 单同源 WebView 前端资产（打包进 APK assets/public）
 │   ├── index.html, shell.*    # 应用壳、悬浮提示岛、迷你播放器、设置页与降级底栏
@@ -77,15 +76,11 @@ npm run apk:release      # 构建已签名 release APK（需本机 android/keyst
 
 | 文档 | 用途 |
 |---|---|
-| [AGENTS.md](AGENTS.md) | 编码约定、设计 Token、Apple HIG 技能指引与玻璃底栏规则 |
-| [HANDOFF.md](HANDOFF.md) | 当前 `v1.0.12` 运行现状、真机待验证事项、密钥与已知边界 |
-| [docs/DEV.md](docs/DEV.md) | 构建、测试、品牌/字体生成、模拟器 CDP 调试与排坑记录 |
+| [AGENTS.md](AGENTS.md) | 编码约定、设计 Token 与操作边界 |
+| [docs/DEV.md](docs/DEV.md) | 构建、测试、签名延续、模拟器 CDP 调试与运行约束 |
 | [docs/LISTENING.md](docs/LISTENING.md) | `cherina-pod` 39 节统一课程结构、音频对齐统计、重建命令与进度迁移 |
-| [docs/CHANGELOG.md](docs/CHANGELOG.md) | `v1.0.0` ~ `v1.0.12-v7` 版本演进、关键修复与验证记录 |
-| [docs/shanbay-api.md](docs/shanbay-api.md) | 逆向整理的扇贝阅读/词库/高亮/额度接口清单与实测说明 |
-| [docs/shanbay-sentence-analysis.md](docs/shanbay-sentence-analysis.md) | 扇贝长难句分析与句子翻译 SSE 线协议、组件配色与实测抓包样本 |
-| [docs/llm-api.md](docs/llm-api.md) | 句子工具（`web/read/llm.mjs` 与 `LlmPlugin`）调用契约、缓存与并发取消规范 |
-| [docs/usage-api.md](docs/usage-api.md) | 设置页本地统计（`getUsage`）与扇贝额度独立查询（`getShanbayQuota`）契约 |
-| [docs/deepseek-balance-api.md](docs/deepseek-balance-api.md) | DeepSeek 账户余额查询（`getDeepSeekBalance`）契约与错误码 |
+| [docs/CHANGELOG.md](docs/CHANGELOG.md) | 版本演进、关键修复与验证记录 |
+| [docs/shanbay-api.md](docs/shanbay-api.md) | 逆向整理的扇贝阅读/词库/高亮/SSE/额度接口清单 |
+| [docs/llm-api.md](docs/llm-api.md) | 句子工具（`web/read/llm.mjs` 与 `LlmPlugin`）路由、缓存、用量与余额规范 |
 | [assets/brand/README.md](assets/brand/README.md) | 应用图标、自适应前景与启动屏幕的生成与检查说明 |
 | [examples/listening/README.md](examples/listening/README.md) | 精听示例课程包说明与校验信息 |

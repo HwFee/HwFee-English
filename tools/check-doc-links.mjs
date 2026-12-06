@@ -51,6 +51,7 @@ export function findBrokenDocLinks(repoRoot = root) {
 
   for (const rel of mdFiles) {
     const abs = path.join(repoRoot, rel);
+    if (!fs.existsSync(abs)) continue;
     const content = fs.readFileSync(abs, 'utf8');
     const maskedLines = maskCode(content);
     maskedLines.forEach((line, idx) => {
