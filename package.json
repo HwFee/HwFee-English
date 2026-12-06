@@ -18,7 +18,8 @@
     "test:android": "node tools/android-build.mjs :app:testDebugUnitTest",
     "lint:android": "node tools/android-build.mjs :app:lintDebug",
     "assets:generate": "node tools/generate-brand-assets.mjs",
-    "assets:check": "node tools/check-brand-assets.mjs"
+    "assets:check": "node tools/check-brand-assets.mjs",
+    "check:docs": "node tools/check-doc-links.mjs"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.6.10",
