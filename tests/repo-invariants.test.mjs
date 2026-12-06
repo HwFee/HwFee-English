@@ -137,3 +137,11 @@ test('all relative markdown links resolve to existing files', () => {
   const broken = findBrokenDocLinks(root);
   assert.deepEqual(broken, []);
 });
+
+test('no duplicate .claude/skills mirror alongside .agents/skills', () => {
+  assert.equal(
+    fs.existsSync(path.join(root, '.claude', 'skills')),
+    false,
+    '.claude/skills duplicates .agents/skills and must not be recreated',
+  );
+});
