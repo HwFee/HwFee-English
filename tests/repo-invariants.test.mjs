@@ -145,3 +145,16 @@ test('no duplicate .claude/skills mirror alongside .agents/skills', () => {
     '.claude/skills duplicates .agents/skills and must not be recreated',
   );
 });
+
+test('only the cherina-pod pointer skill stays under .agents/skills', () => {
+  assert.deepEqual(
+    fs.readdirSync(path.join(root, '.agents', 'skills')).sort(),
+    ['cherina-pod'],
+    '.agents/skills must only carry the cherina-pod pointer; Apple HIG packs were pruned',
+  );
+  assert.equal(
+    fs.existsSync(path.join(root, 'skills-lock.json')),
+    false,
+    'skills-lock.json tracks the pruned Apple HIG skill pack and must not be recreated',
+  );
+});

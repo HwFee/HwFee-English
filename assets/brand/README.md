@@ -33,9 +33,8 @@ is opaque; only foreground layers and legacy icon mask corners are transparent.
 1024-px `icon-*.png` are editable/export assets. `foreground-*.svg` retains adaptive safe padding.
 The web shell and reader use the same mark as their favicon; imported lesson files are unchanged.
 
-Design references: [HIG App icons, “Design” and “Icon shape”](../../.agents/skills/hig-foundations/references/app-icons.md)
-and [HIG Dark Mode, “Icons and images”](../../.agents/skills/hig-foundations/references/dark-mode.md).
-The launch handoff follows [HIG Launching, “Launch screens”](../../.agents/skills/hig-patterns/references/launching.md);
-Android's system splash uses the requested brand mark.
+Design references: [HIG App icons](https://developer.apple.com/design/human-interface-guidelines/app-icons),
+[HIG Dark Mode](https://developer.apple.com/design/human-interface-guidelines/dark-mode),
+and [HIG Launching](https://developer.apple.com/design/human-interface-guidelines/launching).
 Android controls launcher masking and splash layout: [adaptive icon dimensions](https://developer.android.com/develop/ui/views/launch/icon_design_adaptive)
 and [splash dimensions](https://developer.android.com/develop/ui/views/launch/splash-screen).
