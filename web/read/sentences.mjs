@@ -30,6 +30,12 @@ function fallbackSegments(text) {
   return out;
 }
 
+export function paragraphSentences(text, group) {
+  if (!Array.isArray(group) || !group.length || !group.every(s => typeof s === 'string' && s.length)
+      || group.join(' ') !== text) return splitSentences(text);
+  return group.map((s, i) => i + 1 === group.length ? s : s + ' ');
+}
+
 export function splitSentences(text, segmenter = DEFAULT_SEGMENTER) {
   if (!text) return [];
   const fragments = segmenter

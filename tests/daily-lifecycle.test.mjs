@@ -32,7 +32,8 @@ function fixture({ sessionFails = false, saved = null, pendingState = false } = 
     refreshVocabCounts: async () => {}, vocabCounts: () => counts,
     articleLegendCounts: () => ({}), cachedArticles: () => [], cachedArticle: () => null,
     cachedState: () => saved,
-    backfillArticleCovers: async () => false, closePopover() {}, openPopover() {},
+    backfillArticleCovers: async () => false, restoreSentenceGroups: async () => null, refineSentenceGroups() {},
+    closePopover() {}, openPopover() {},
     getProgress: () => null, lastArticleDate: () => null, setReading() {}, setProgress() {}, markRead() {}, markUnread() {},
     describe: () => ({ label: '待读' }), icon: () => w.document.createElement('span'),
     hasSession: async () => { sessions++; if (sessionFails) throw new Error('offline'); return true; },
@@ -117,6 +118,22 @@ test('yesterday’s cached reading keeps its real date on both home cards', asyn
     await settle();
     assert.match(f.w.document.getElementById('heroSlot').textContent, /11月2日/);
     assert.equal(f.w.document.querySelector('#recentList .rd').textContent, '11/02');
+  } finally { f.dom.window.close(); }
+});
+
+test('reading a recent article keeps its preparation selected during daily checks and Settings retries', async () => {
+  const f = fixture();
+  try {
+    const old = { date: '2026-11-02', title: 'Recent article', paragraphs: ['Still reading.'] };
+    f.w.cachedArticles = () => [{ ...old, words: 2, paragraphs: 1 }];
+    f.w.cachedArticle = () => old;
+    await settle();
+    f.w.document.querySelector('.rcard').click(); await settle();
+    f.preparations.length = 0;
+    await f.w.hwfeePrepareDaily();
+    await f.w.hwfeePrepareDaily({ forceTranslation: true });
+    await settle();
+    assert.deepEqual(f.preparations, [old.date, old.date]);
   } finally { f.dom.window.close(); }
 });
 

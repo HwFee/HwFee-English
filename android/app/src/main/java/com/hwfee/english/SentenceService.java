@@ -5,6 +5,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -204,6 +205,7 @@ final class SentenceService {
         Answer existing = saved(settings, task, text);
         if (existing != null) return existing;
         String reason = unavailable(settings, task);
+        ShanbaySseClient.Failure primaryFailure = null;
         String reset = quota(settings).optString("resetAt", "");
         if (reason.isEmpty()) {
             long started = System.nanoTime();
@@ -225,6 +227,7 @@ final class SentenceService {
                     throw new ShanbaySseClient.Failure("CANCELLED", "请求已取消");
                 }
                 rememberFailure(settings, task, failure);
+                primaryFailure = failure;
                 reason = failure.getMessage(); reset = failure.resetAt;
             } finally {
                 try { usage.request("shanbay", settings.scope, "扇贝", task, success, cancelled,
@@ -234,13 +237,13 @@ final class SentenceService {
         }
         if (cancellation.cancelled()) throw new ShanbaySseClient.Failure("CANCELLED", "请求已取消");
         if (!settings.hasKey()) throw new ShanbaySseClient.Failure("FALLBACK_UNAVAILABLE",
-                reason + "；尚未配置回退 API，请在设置中填写密钥", reset);
+                reason + "；尚未配置回退 API，请在设置中填写密钥", reset, primaryFailure);
         try {
             LlmRepository.Result result = fallback.request(task, settings.key, settings.config, text);
             if (cancellation.cancelled()) throw new ShanbaySseClient.Failure("CANCELLED", "请求已取消");
             return fallbackAnswer(settings, task, text, result, reason);
         } catch (LlmClient.TranslationException | IllegalArgumentException error) {
-            throw new ShanbaySseClient.Failure("FALLBACK_FAILED", reason + "；回退 API 也失败：" + error.getMessage(), reset);
+            throw new ShanbaySseClient.Failure("FALLBACK_FAILED", reason + "；回退 API 也失败：" + error.getMessage(), reset, error);
         }
     }
 
@@ -288,33 +291,71 @@ final class SentenceService {
         return new JSONObject().put("schemaVersion", 2).put("sentence", raw).put("segments", components);
     }
 
-    private static final class PreparedAnalyses {
-        int total, completed, cached, analyzed, shanbay, llm;
-        long expiry = Long.MAX_VALUE;
-        String error = "", errorCode = "";
-        JSONObject json(boolean included) throws JSONException {
+    private static final class Preparation {
+        int total, completed, cached, shanbay, llm;
+        long expiry = Long.MAX_VALUE, retryAt;
+        String error = "", errorCode = "", fallbackReason = "";
+        boolean blocked;
+
+        void add(Answer answer) {
+            completed++;
+            if (answer.cached) cached++;
+            if (answer.provider.equals("shanbay")) shanbay++; else llm++;
+            if (!answer.fallbackReason.isEmpty()) fallbackReason = answer.fallbackReason;
+            expiry = Math.min(expiry, answer.expiresAt);
+        }
+
+        JSONObject analysisJson(boolean included) throws JSONException {
             return new JSONObject().put("included", included).put("total", total).put("completed", completed)
-                    .put("cached", cached).put("analyzed", analyzed).put("shanbay", shanbay).put("llm", llm)
+                    .put("cached", cached).put("analyzed", completed - cached).put("shanbay", shanbay).put("llm", llm)
                     .put("stopped", completed < total).put("error", error).put("errorCode", errorCode);
         }
     }
 
-    private void prepareAnalyses(Settings settings, List<String> texts, LlmRepository.Enabled enabled, PreparedAnalyses progress) {
-        for (String text : texts) {
-            if (!enabled.getAsBoolean()) break;
-            try {
-                Answer answer = request(settings, "analysis", text, null);
-                progress.completed++;
-                if (answer.cached) progress.cached++; else progress.analyzed++;
-                if (answer.provider.equals("shanbay")) progress.shanbay++; else progress.llm++;
-                progress.expiry = Math.min(progress.expiry, answer.expiresAt);
-            } catch (Exception failure) {
-                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-                progress.error = failure instanceof ShanbaySseClient.Failure ? failure.getMessage() : "句式分析预加载失败，请重试";
-                progress.errorCode = failure instanceof ShanbaySseClient.Failure ? ((ShanbaySseClient.Failure) failure).code : "ANALYSIS_PREPARATION_FAILED";
-                break; // Preserve completed work and still prepare translations after an analysis failure.
+    private void preparationFailure(Settings settings, Preparation progress, Exception failure) {
+        Throwable cause = failure.getCause();
+        boolean sentenceOnly = cause instanceof LlmClient.AnalysisFormatException
+                || (cause instanceof ShanbaySseClient.Failure && "INCOMPLETE_ANALYSIS".equals(((ShanbaySseClient.Failure) cause).code));
+        progress.blocked = !sentenceOnly;
+        if (sentenceOnly && !progress.error.isEmpty()) return;
+        progress.error = failure.getMessage();
+        progress.errorCode = failure instanceof ShanbaySseClient.Failure ? ((ShanbaySseClient.Failure) failure).code : "PREPARATION_FAILED";
+        if (progress.blocked && !settings.hasKey()) {
+            JSONObject state = quota(settings);
+            String code = state.optString("code");
+            if ("NETWORK_ERROR".equals(code) || "QUOTA_EXCEEDED".equals(code) || "RATE_LIMITED".equals(code)) {
+                progress.retryAt = state.optLong("blockedUntil");
             }
         }
+    }
+
+    private void prepareOne(Settings settings, String task, String text, Preparation progress) throws Exception {
+        // After an account or transport failure, still count usable cache entries without new requests.
+        if (progress.blocked) {
+            Answer answer = saved(settings, task, text);
+            if (answer != null) { progress.add(answer); reuse(settings, task, answer, false); }
+            return;
+        }
+        try { progress.add(request(settings, task, text, null)); }
+        catch (ShanbaySseClient.Failure failure) { preparationFailure(settings, progress, failure); }
+    }
+
+    private void prepareFallbackTranslations(Settings settings, List<String> texts, LlmRepository.Enabled enabled,
+                                             Preparation progress) throws Exception {
+        List<String> missing = new ArrayList<>();
+        for (String text : texts) {
+            Answer answer = saved(settings, "translation", text);
+            if (answer == null) missing.add(text);
+            else { progress.add(answer); reuse(settings, "translation", answer, false); }
+        }
+        if (missing.isEmpty() || !enabled.getAsBoolean()) return;
+        try {
+            JSONObject result = fallback.pretranslate(settings.key, settings.config, missing, enabled);
+            progress.completed += result.getInt("completed");
+            progress.cached += result.getInt("cached");
+            progress.llm += result.getInt("completed");
+            if (result.getLong("expiresAt") > 0) progress.expiry = Math.min(progress.expiry, result.getLong("expiresAt"));
+        } catch (LlmClient.TranslationException failure) { preparationFailure(settings, progress, failure); }
     }
 
     JSONObject pretranslate(Settings settings, List<String> sources, LlmRepository.Enabled enabled) throws Exception {
@@ -322,62 +363,56 @@ final class SentenceService {
     }
 
     JSONObject pretranslate(Settings settings, List<String> sources, LlmRepository.Enabled enabled, boolean includeAnalysis) throws Exception {
-        Map<String, String> unique = new LinkedHashMap<>();
-        java.util.Set<String> eligible = new java.util.LinkedHashSet<>();
+        // Translating normalizes whitespace, but two differently spaced originals need separate analyses.
+        Map<String, LinkedHashSet<String>> groups = new LinkedHashMap<>();
+        Preparation translations = new Preparation(), analyses = new Preparation();
         for (String source : sources) {
-            unique.put(LlmRepository.sentence(validate("translation", source)), source);
-            String exact = source.trim();
-            if (includeAnalysis && words(exact) >= 10 && words(exact) <= 120) eligible.add(exact);
+            String text = LlmRepository.sentence(validate("translation", source));
+            LinkedHashSet<String> variants = groups.get(text);
+            if (variants == null) { variants = new LinkedHashSet<>(); groups.put(text, variants); }
+            int count = words(text);
+            if (includeAnalysis && count >= 10 && count <= 120 && variants.add(source.trim())) analyses.total++;
         }
-        List<String> analysisTexts = new ArrayList<>(eligible);
-        PreparedAnalyses analyses = new PreparedAnalyses(); analyses.total = analysisTexts.size();
-        List<String> texts = new ArrayList<>(unique.values());
-        int completed = 0, cached = 0, translated = 0, bayCount = 0, llmCount = 0;
-        long expiry = Long.MAX_VALUE;
-        String fallbackReason = "";
+        List<String> texts = new ArrayList<>(groups.keySet());
+        translations.total = texts.size();
         boolean failed = false;
         try {
-        // A fallback analysis also supplies a translation, so prepare it first when the
-        // primary is unavailable. Otherwise make today's cheaper translations ready first.
-        boolean analysisFirst = settings.hasKey() && !unavailable(settings, "translation").isEmpty();
-        if (analysisFirst) prepareAnalyses(settings, analysisTexts, enabled, analyses);
-        for (int i = 0; i < texts.size() && enabled.getAsBoolean(); i++) {
-            if (!unavailable(settings, "translation").isEmpty() && settings.hasKey()) {
-                List<String> missing = new ArrayList<>();
-                for (int j = i; j < texts.size(); j++) {
-                    Answer answer = saved(settings, "translation", texts.get(j));
-                    if (answer == null) missing.add(texts.get(j));
-                    else { completed++; cached++; expiry = Math.min(expiry, answer.expiresAt); reuse(settings, "translation", answer, false);
-                        if (answer.provider.equals("shanbay")) bayCount++; else llmCount++; }
+            for (int i = 0; i < texts.size() && enabled.getAsBoolean();) {
+                String unavailable = unavailable(settings, "translation");
+                boolean batch = !translations.blocked && !unavailable.isEmpty() && settings.hasKey();
+                int end = Math.min(texts.size(), i + (batch ? LlmRepository.BATCH_SIZE : 1));
+                for (String text : texts.subList(i, end)) {
+                    if (!enabled.getAsBoolean()) break;
+                    if (!batch) prepareOne(settings, "translation", text, translations);
+                    for (String exact : groups.get(text)) {
+                        if (!enabled.getAsBoolean()) break;
+                        prepareOne(settings, "analysis", exact, analyses);
+                    }
                 }
-                fallbackReason = unavailable(settings, "translation");
-                if (!missing.isEmpty()) {
-                    JSONObject result = fallback.pretranslate(settings.key, settings.config, missing, enabled);
-                    completed += result.getInt("completed"); cached += result.getInt("cached");
-                    translated += result.getInt("translated"); llmCount += result.getInt("completed");
-                    if (result.getLong("expiresAt") > 0) expiry = Math.min(expiry, result.getLong("expiresAt"));
+                // A fallback analysis can seed its translation. Batch only the remaining misses.
+                if (batch && enabled.getAsBoolean()) {
+                    translations.fallbackReason = unavailable;
+                    prepareFallbackTranslations(settings, texts.subList(i, end), enabled, translations);
                 }
-                break;
+                i = end;
             }
-            Answer answer = request(settings, "translation", texts.get(i), null);
-            completed++; if (answer.cached) cached++; else translated++;
-            if (answer.provider.equals("shanbay")) bayCount++; else { llmCount++; fallbackReason = answer.fallbackReason; }
-            expiry = Math.min(expiry, answer.expiresAt);
-        }
-        if (!analysisFirst) prepareAnalyses(settings, analysisTexts, enabled, analyses);
-        expiry = Math.min(expiry, analyses.expiry);
-        JSONObject result = new JSONObject().put("total", texts.size()).put("completed", completed).put("cached", cached)
-                .put("translated", translated).put("shanbay", bayCount).put("llm", llmCount).put("fallbackReason", fallbackReason)
-                .put("analysis", analyses.json(includeAnalysis))
-                .put("stopped", completed < texts.size() || analyses.completed < analyses.total)
-                .put("expiresAt", expiry == Long.MAX_VALUE ? 0 : expiry);
-        JSONObject state = quota(settings);
-        if (state.has("remainingPercent")) result.put("remainingPercent", state.getInt("remainingPercent"));
-        if (state.has("resetAt")) result.put("quotaResetAt", state.getString("resetAt"));
-        return result;
+            long expiry = Math.min(translations.expiry, analyses.expiry);
+            JSONObject result = new JSONObject().put("total", texts.size()).put("completed", translations.completed)
+                    .put("cached", translations.cached).put("translated", translations.completed - translations.cached)
+                    .put("shanbay", translations.shanbay).put("llm", translations.llm)
+                    .put("fallbackReason", translations.fallbackReason).put("error", translations.error)
+                    .put("retryAt", Math.max(translations.retryAt, analyses.retryAt))
+                    .put("analysis", analyses.analysisJson(includeAnalysis))
+                    .put("stopped", translations.completed < translations.total || analyses.completed < analyses.total)
+                    .put("expiresAt", expiry == Long.MAX_VALUE ? 0 : expiry);
+            JSONObject state = quota(settings);
+            if (state.has("remainingPercent")) result.put("remainingPercent", state.getInt("remainingPercent"));
+            if (state.has("resetAt")) result.put("quotaResetAt", state.getString("resetAt"));
+            return result;
         } catch (Exception error) { failed = true; throw error; }
-        finally { usage.pretranslation(settings.scope, completed, cached, bayCount, llmCount,
-                completed < texts.size() || analyses.completed < analyses.total, failed || !analyses.error.isEmpty(), analyses.completed, analyses.cached); }
+        finally { usage.pretranslation(settings.scope, translations.completed, translations.cached, translations.shanbay, translations.llm,
+                translations.completed < translations.total || analyses.completed < analyses.total,
+                failed || !translations.error.isEmpty() || !analyses.error.isEmpty(), analyses.completed, analyses.cached); }
     }
 
     synchronized JSONObject quota(Settings settings) {

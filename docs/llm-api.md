@@ -100,7 +100,9 @@ Numeric usage history is separate from answer expiry and contains no sentence or
 The reader also saves the article preparation completion marker locally until the earliest native
 answer expiry. Reopening restores the ready state without starting another batch. Article, account,
 model and cache-version changes invalidate this marker; incomplete results never mark an article ready.
-Failed preparation remains paused across restarts until an explicit retry or a different article/configuration.
+Sentence-format failures preserve completed work and allow later sentences to prepare. Those sentences
+wait for an explicit retry. Provider cooldowns retry with backoff while the app is active. Failure
+markers written by earlier versions are revisited once after upgrading.
 
 `Llm.getConfig()` includes `{has, hasShanbay, canTranslate, routing, sessionScope, baseUrl, model,
 autoTranslate}`. `has` means a fallback key; `hasShanbay` means a stored cookie. `canTranslate` means
@@ -108,7 +110,10 @@ at least one source is configured, not that credentials/quota have been verified
 is an opaque value for invalidating completion marks after a login change.
 
 `Llm.setPreferences({autoTranslate})` persists the opt-in switch, initially off. App open/resume or
-a date change while open loads today's article and optionally pretranslates it. Shanbay-only and
+a date change while open loads today's article and optionally pretranslates it. An open article
+retains preparation priority, starting at the saved reading paragraph and then wrapping to the
+beginning. Reader selection and preparation share the publisher's sentence boundaries, restored
+for older caches when matching source text is available. Shanbay-only and
 API-only configurations both work. No scheduled task runs after the app closes.
 
 `Llm.pretranslate({sentences, includeAnalysis:true})` removes duplicates and skips cache. The
@@ -126,7 +131,8 @@ Top-level sentence counters still describe translations. Overall `stopped` is tr
 is unfinished; `expiresAt` is the earliest served translation/analysis expiry. An analysis failure
 returns partial progress and its reason while preserving usable translations. With fallback only,
 analysis runs first and its embedded translation seeds the translation cache; this avoids paying
-for a second completion of that sentence. Otherwise translations become available first.
+for a second completion of that sentence. Translation and analysis otherwise advance together
+through the article, retaining fallback translation batches of up to eight.
 Manual analysis joins the same in-flight work and reuses the same 30-day persistent cache.
 
 `Llm.cancelPretranslation()` invalidates subsequent work. Article replacement, disabling the switch

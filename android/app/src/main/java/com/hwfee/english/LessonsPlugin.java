@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 
 import androidx.activity.result.ActivityResult;
+import androidx.appcompat.app.AlertDialog;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -15,6 +16,9 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Import / list / remove lessons. Import runs off the main thread: a full library zip is 300 MB. */
 @CapacitorPlugin(name = "Lessons", requestCodes = {LessonsPlugin.RC_ZIP})
@@ -23,6 +27,7 @@ public class LessonsPlugin extends Plugin {
 
     static final int RC_ZIP = 7801;
     private HandoutPdfExporter pdfExporter;
+    private final Set<AlertDialog> importDialogs = new HashSet<>();
 
     @PluginMethod
     public void saveHandoutPdf(PluginCall call) {
@@ -45,6 +50,9 @@ public class LessonsPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        getActivity().runOnUiThread(() -> {
+            for (AlertDialog dialog : new ArrayList<>(importDialogs)) dialog.cancel();
+        });
         if (pdfExporter != null) getActivity().runOnUiThread(() -> {
             if (pdfExporter != null) pdfExporter.close();
         });
@@ -67,7 +75,7 @@ public class LessonsPlugin extends Plugin {
             call.reject("已取消");
             return;
         }
-        runImport(call, data.getData());
+        selectImportMode(call, data.getData());
     }
 
     /** A zip handed over by another app (share sheet or file open). */
@@ -77,11 +85,32 @@ public class LessonsPlugin extends Plugin {
         if (uri == null) {
             JSObject empty = new JSObject();
             empty.put("imported", new JSArray());
+            empty.put("skipped", new JSArray());
             empty.put("failed", new JSArray());
             call.resolve(empty);
             return;
         }
-        runImport(call, uri);
+        selectImportMode(call, uri);
+    }
+
+    private void selectImportMode(PluginCall call, Uri uri) {
+        getActivity().runOnUiThread(() -> {
+            if (getActivity().isFinishing() || getActivity().isDestroyed()) {
+                call.reject("已取消导入");
+                return;
+            }
+            AlertDialog dialog = new AlertDialog.Builder(getActivity())
+                    .setTitle("导入方式")
+                    .setItems(new String[]{"新增导入 · 跳过已有课程", "覆盖导入 · 替换已有课程"},
+                            (choice, which) -> runImport(call, uri,
+                                    which == 0 ? LessonStore.ImportMode.ADD : LessonStore.ImportMode.REPLACE))
+                    .setNegativeButton("取消", (choice, which) -> call.reject("已取消导入"))
+                    .setOnCancelListener(choice -> call.reject("已取消导入"))
+                    .create();
+            importDialogs.add(dialog);
+            dialog.setOnDismissListener(choice -> importDialogs.remove(dialog));
+            dialog.show();
+        });
     }
 
     /**
@@ -101,20 +130,29 @@ public class LessonsPlugin extends Plugin {
             call.reject("缺少 path");
             return;
         }
-        runImport(call, Uri.fromFile(new File(path)));
+        String mode = call.getString("mode", "replace");
+        if (!mode.equals("add") && !mode.equals("replace")) {
+            call.reject("导入方式无效");
+            return;
+        }
+        runImport(call, Uri.fromFile(new File(path)),
+                mode.equals("add") ? LessonStore.ImportMode.ADD : LessonStore.ImportMode.REPLACE);
     }
 
-    private void runImport(PluginCall call, Uri uri) {
+    private void runImport(PluginCall call, Uri uri, LessonStore.ImportMode mode) {
         FILES.execute(() -> {
             try {
-                LessonStore.Report report = LessonStore.get(getContext()).importZip(uri, getContext());
+                LessonStore.Report report = LessonStore.get(getContext()).importZip(uri, getContext(), mode);
                 JSArray imported = new JSArray();
                 for (String id : report.imported) imported.put(id);
                 JSArray failed = new JSArray();
                 for (String reason : report.failed) failed.put(reason);
+                JSArray skipped = new JSArray();
+                for (String id : report.skipped) skipped.put(id);
                 JSObject out = new JSObject();
                 out.put("imported", imported);
                 out.put("failed", failed);
+                out.put("skipped", skipped);
                 call.resolve(out);
             } catch (Exception error) {
                 call.reject("导入失败：" + error.getMessage());

@@ -311,6 +311,19 @@ test('a sentence filling the viewport explains both scrolling and reducing the f
   assert.match(f.state.toasts[0].detail, /滚动或缩小字号/);
 }));
 
+test('a hold inside a viewport-sized wrapped sentence anchors to the touched line only once', t => check(t, async f => {
+  const sentence = f.article.querySelectorAll('.sent')[2];
+  sentence.getBoundingClientRect = () => rect(-200, 1200);
+  sentence.getClientRects = () => [rect(-200,-170),rect(235,265),rect(1170,1200)];
+  const word = sentence.querySelector('.w');
+  f.event(word, 'pointerdown'); await f.advance(480);
+  f.event(word, 'contextmenu'); await f.advance(100);
+  f.event(word, 'pointerup'); f.event(f.blank, 'click');
+  singleCard(f);
+  assert.match(f.card().textContent, /长难句分析/);
+  assert.equal(f.state.calls.length, 1);
+}));
+
 test('an omitted release-click cannot swallow a later activation, even after an extended hold', t => check(t, async f => {
   f.event(f.word(), 'pointerdown'); await f.advance(520); singleCard(f);
   await f.advance(5000);

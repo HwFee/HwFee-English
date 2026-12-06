@@ -164,6 +164,38 @@ test('reimporting the open course discards its old sentence timeline even with t
   f.dom.window.close();
 });
 
+test('add-only imports leave a skipped playing course and its saved progress active', async () => {
+  const f = fixture(); await settle(); f.open(); f.ready(); await settle(); f.finishChrome(); await settle();
+  const player = f.doc.getElementById('playerFrame');
+  const src = player.dataset.src;
+  let paused = 0, reconciled = 0;
+  player.contentDocument.querySelector('audio').pause = () => { paused++; };
+  f.w.localStorage.setItem('cherina-pod:saved', JSON.stringify([savedItem]));
+  f.w.localStorage.setItem('cherina-pod:progress:current', 'saved checkpoint');
+  f.w.__hwfeeSavedState.reconcile = async () => { reconciled++; };
+  f.w.Capacitor.Plugins.Lessons.importZip = async () => ({ imported: [], skipped: ['current'], failed: [] });
+  f.doc.getElementById('importBtn').click(); await settle();
+  assert.equal(paused, 0);
+  assert.equal(reconciled, 0);
+  assert.equal(player.dataset.src, src);
+  assert.equal(f.w.localStorage.getItem('cherina-pod:progress:current'), 'saved checkpoint');
+  assert.match(f.doc.getElementById('toast').textContent, /已跳过 1 节已有课程/);
+  assert.equal(f.doc.getElementById('importBtn').disabled, false);
+  f.dom.window.close();
+});
+
+test('add-only imports report both added and skipped courses', async () => {
+  const f = fixture(); await settle();
+  f.w.Capacitor.Plugins.Lessons.importZip = async () => ({ imported: ['new'], skipped: ['current'], failed: [] });
+  f.doc.getElementById('importBtn').click(); await settle();
+  assert.match(f.doc.getElementById('toast').textContent, /已导入 1 节课.*已跳过 1 节已有课程/);
+  f.w.Capacitor.Plugins.Lessons.consumeShared = async () => { throw new Error('已取消导入'); };
+  f.w.dispatchEvent(new f.w.Event('hwfee:shared')); await settle();
+  assert.equal(f.doc.getElementById('toast').classList.contains('is-error'), false);
+  assert.match(f.doc.getElementById('toast').textContent, /已取消导入/);
+  f.dom.window.close();
+});
+
 test('import checks saved sentences once and ordinary library changes only read cached state', async () => {
   const f = fixture(); await settle();
   let reads = 0;

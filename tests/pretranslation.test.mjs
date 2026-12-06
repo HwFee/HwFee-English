@@ -92,6 +92,55 @@ test('a paused batch remains retryable when the switch is re-enabled', async () 
   assert.equal(calls, 2);
 });
 
+test('the reader uses published fragments from the resumed paragraph and counts translations by normalized text', async () => {
+  let calls = 0;
+  const groups = [['Birds  fly.', 'Birds fly.'], ['[A Book Title]', 'The argument follows.']];
+  const record = { ...article, paragraphs: groups.map(p => p.join(' ')), sentenceGroups: groups };
+  const f = await fixture({ pretranslate: async ({ sentences }) => {
+    calls++;
+    assert.deepEqual(sentences, [...groups[1], ...groups[0]]);
+    return { total: 3, completed: 3, expiresAt: 1000000 };
+  } });
+  await f.prepareTranslation(record, { now: 1000, startParagraph: 1 });
+  await f.prepareTranslation(record, { now: 5000 });
+  assert.equal(calls, 1);
+});
+
+test('an old stopped marker is retried on upgrade and a provider cooldown resumes only after its deadline', async () => {
+  storedPreparation();
+  try {
+    let calls = 0;
+    const f = await fixture({ pretranslate: async () => ++calls === 1
+      ? { total: 2, completed: 0, stopped: true, error: 'quota', retryAt: 500000 }
+      : { total: 2, completed: 2, expiresAt: 1000000 } });
+    const id = JSON.stringify(['translation-analysis-v3', null, null, null, f.config.baseUrl, f.config.model,
+      article.date, article.source, f.articleSentences(article)]);
+    localStorage.setItem('hwfee:pretranslation-failure', JSON.stringify({ id, detail: '旧版预加载失败' }));
+    const reopened = await import(`../web/read/pretranslation.mjs?upgrade=${Math.random()}`);
+    await reopened.prepareTranslation(article, { now: 1000 });
+    await reopened.prepareTranslation(article, { now: 499999 });
+    assert.equal(calls, 1);
+    await reopened.prepareTranslation(article, { now: 500001 });
+    assert.equal(calls, 2);
+    assert.equal(localStorage.getItem('hwfee:pretranslation-failure'), null);
+  } finally { delete globalThis.localStorage; }
+});
+
+test('switching A to B and back to A before cancellation settles never starts the abandoned article', async () => {
+  let release; const submitted = [];
+  const f = await fixture({ cancelPretranslation: async () => {}, pretranslate: ({ sentences }) => {
+    submitted.push(sentences);
+    return submitted.length === 1 ? new Promise(r => { release = r; }) : Promise.resolve({ total: 2, completed: 2 });
+  } });
+  const first = f.prepareTranslation(article);
+  while (!release) await Promise.resolve();
+  void f.prepareTranslation({ ...article, paragraphs: ['Abandoned.'] });
+  const last = f.prepareTranslation(article);
+  release({ total: 2, completed: 0, stopped: true });
+  await Promise.all([first, last]);
+  assert.deepEqual(submitted, [f.articleSentences(article), f.articleSentences(article)]);
+});
+
 test('a replacement article stops obsolete preparation and prepares the latest article next', async () => {
   let finish;
   const calls = [];

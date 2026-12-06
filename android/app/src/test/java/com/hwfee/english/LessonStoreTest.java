@@ -52,6 +52,10 @@ public class LessonStoreTest {
     }
 
     private LessonStore.Report importFiles(String... entries) throws Exception {
+        return importFiles(LessonStore.ImportMode.REPLACE, entries);
+    }
+
+    private LessonStore.Report importFiles(LessonStore.ImportMode mode, String... entries) throws Exception {
         File archive = File.createTempFile("lesson-", ".zip", context.getCacheDir());
         try {
             try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(archive))) {
@@ -61,7 +65,7 @@ public class LessonStoreTest {
                     zip.closeEntry();
                 }
             }
-            return store.importZip(Uri.fromFile(archive), context);
+            return store.importZip(Uri.fromFile(archive), context, mode);
         } finally {
             archive.delete();
         }
@@ -111,6 +115,65 @@ public class LessonStoreTest {
         LessonStore.Report replaced = importFiles("cet4/kept/player.html", player("Replacement"));
         assertEquals(1, replaced.imported.size());
         assertEquals("Replacement · 四级", store.libraryData().getJSONArray("lessons").getJSONObject(0).getString("title"));
+    }
+
+    @Test public void addImportsNewLessonsAndLeavesExistingFilesAndMetadataIntact() throws Exception {
+        String original = player("Working lesson");
+        importFiles("cet4/kept/player.html", original, "cet4/kept/audio/episode.mp4", "original audio");
+        File meta = new File(store.root(), "cet4-kept/meta.json");
+        String originalMeta = read(meta);
+
+        LessonStore.Report result = importFiles(LessonStore.ImportMode.ADD,
+                "cet4/kept/player.html", player("Replacement"),
+                "cet4/kept/audio/episode.mp4", "replacement audio", "new.html", player("New lesson"));
+        assertEquals(java.util.List.of("new"), result.imported);
+        assertEquals(java.util.List.of("cet4-kept"), result.skipped);
+        assertTrue(result.failed.toString(), result.failed.isEmpty());
+        assertEquals(original, read(new File(store.root(), "cet4-kept/player.html")));
+        assertEquals("original audio", read(new File(store.root(), "cet4-kept/audio/episode.mp4")));
+        assertEquals(originalMeta, read(meta));
+        assertEquals(2, store.libraryData().getJSONArray("lessons").length());
+
+        result = importFiles(LessonStore.ImportMode.ADD, "new.html", player("Second replacement"));
+        assertTrue(result.imported.isEmpty());
+        assertEquals(java.util.List.of("new"), result.skipped);
+        assertTrue(result.failed.isEmpty());
+        assertEquals(player("New lesson"), read(new File(store.root(), "new/player.html")));
+    }
+
+    @Test public void replaceImportsNewLessonsAndReplacesOnlyMatchingIds() throws Exception {
+        String untouched = player("Unrelated lesson");
+        importFiles("kept.html", untouched, "revised/player.html", player("Old lesson"),
+                "revised/old-file.txt", "obsolete");
+        LessonStore.Report result = importFiles(LessonStore.ImportMode.REPLACE,
+                "revised/player.html", player("Revised lesson"), "new.html", player("New lesson"));
+        assertEquals(2, result.imported.size());
+        assertTrue(result.skipped.isEmpty());
+        assertTrue(result.failed.toString(), result.failed.isEmpty());
+        assertEquals(untouched, read(new File(store.root(), "kept/player.html")));
+        assertEquals(player("Revised lesson"), read(new File(store.root(), "revised/player.html")));
+        assertFalse(new File(store.root(), "revised/old-file.txt").exists());
+        assertEquals(3, store.libraryData().getJSONArray("lessons").length());
+    }
+
+    @Test public void addRecognizesCanonicalAndLegacyVersionsAsExistingCourses() throws Exception {
+        String original = player("Legacy lesson");
+        importFiles("cet4/episode/player.html", original);
+        String unified = player("Unified lesson")
+                .replace("\"id\":\"shared-payload-id\"", "\"id\":\"episode\"")
+                .replace("\"title\":", "\"hwfeeCourse\":{\"schema\":2,\"id\":\"episode\"},\"title\":");
+        LessonStore.Report result = importFiles(LessonStore.ImportMode.ADD, "unified/episode/player.html", unified);
+        assertEquals(java.util.List.of("episode"), result.skipped);
+        assertTrue(result.imported.isEmpty());
+        assertEquals(original, read(new File(store.root(), "cet4-episode/player.html")));
+        assertFalse(new File(store.root(), "episode").exists());
+
+        importFiles("unified/episode/player.html", unified);
+        result = importFiles(LessonStore.ImportMode.ADD, "cet6/episode/player.html", original);
+        assertEquals(java.util.List.of("cet6-episode"), result.skipped);
+        assertFalse(new File(store.root(), "cet6-episode").exists());
+        assertEquals(unified, read(new File(store.root(), "episode/player.html")));
+        assertTrue(result.failed.toString(), result.failed.isEmpty());
     }
 
     @Test public void serveLibraryInjectsFixesOnceAndLeavesAssetUntouched() throws Exception {

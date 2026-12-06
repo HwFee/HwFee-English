@@ -262,7 +262,10 @@ async function finishImport(result, api) {
     const message = imported.length ? `导入 ${imported.length} 节，${failed.length} 节失败` : '没有导入成功';
     toast(message, { kind: 'error', detail: failed[0], ms: 6000 });
   } else if (imported.length) {
-    toast(`已导入 ${imported.length} 节课`, { kind: 'success' });
+    toast(`已导入 ${imported.length} 节课`, { kind: 'success',
+      detail: result?.skipped?.length ? `已跳过 ${result.skipped.length} 节已有课程` : '' });
+  } else if (result?.skipped?.length) {
+    toast(`已跳过 ${result.skipped.length} 节已有课程`, { kind: 'success' });
   }
   if (!imported.length) return;
   invalidateImportedPlayer(imported);
@@ -303,7 +306,9 @@ async function consumeShared() {
     window.hwfeeLastImport = result;
     await finishImport(result, api);
   } catch (error) {
-    toast('导入失败', { kind: 'error', detail: error.message });
+    const message = String(error?.message ?? error);
+    if (message.includes('cancel') || message.includes('取消')) toast('已取消导入');
+    else toast('导入失败', { kind: 'error', detail: message });
   }
 }
 

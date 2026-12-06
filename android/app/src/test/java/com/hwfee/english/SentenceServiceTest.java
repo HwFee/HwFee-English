@@ -279,8 +279,8 @@ public class SentenceServiceTest {
     @Test public void articlePreparationCachesBothTasksAcrossRecreationAndKeepsExactAnalysisWhitespace() throws Exception {
         String exact = TEXT.replace("the rain", "the  rain");
         String tooLongForAnalysis = "word ".repeat(121).trim() + ".";
-        bay.enqueue(translation("长句译文")); bay.enqueue(translation("短句译文")); bay.enqueue(translation("超出分析范围的译文"));
-        bay.enqueue(analysis(exact));
+        bay.enqueue(translation("长句译文")); bay.enqueue(analysis(exact));
+        bay.enqueue(translation("短句译文")); bay.enqueue(translation("超出分析范围的译文"));
         JSONObject result = service.pretranslate(settings, Arrays.asList(exact, "Birds fly.", exact, tooLongForAnalysis), () -> true);
         assertFalse(result.getBoolean("stopped")); assertEquals(3, result.getInt("completed"));
         assertEquals(1, result.getJSONObject("analysis").getInt("total"));
@@ -319,6 +319,36 @@ public class SentenceServiceTest {
         assertFalse(result.getJSONObject("analysis").getString("error").isEmpty());
         assertTrue(service.request(settings, "translation", TEXT, "translation").cached);
         assertEquals(2, bay.getRequestCount()); assertEquals(0, llm.getRequestCount());
+    }
+
+    @Test public void oneInvalidFallbackAnalysisLeavesLaterSentencesReadyAndRetryOnlyFillsTheGap() throws Exception {
+        settings = new SentenceService.Settings(null, "test-key", settings.config);
+        String next = "The readers who came back later could already see the next analysis.";
+        llm.enqueue(api("{}")); llm.enqueue(api(richAnalysis(next).toString()));
+        llm.enqueue(api("{\"translations\":[{\"id\":0,\"translation\":\"第一句。\"}]}"));
+        List<String> text = Arrays.asList(TEXT, next);
+        JSONObject first = service.pretranslate(settings, text, () -> true);
+        assertTrue(first.getBoolean("stopped"));
+        assertEquals(2, first.getInt("completed"));
+        assertEquals(1, first.getJSONObject("analysis").getInt("completed"));
+        assertTrue(service.request(settings, "analysis", next, "later").cached);
+        assertEquals(3, llm.getRequestCount());
+        llm.enqueue(api(richAnalysis(TEXT).toString()));
+        JSONObject resumed = service.pretranslate(settings, text, () -> true);
+        assertFalse(resumed.getBoolean("stopped"));
+        assertEquals(4, llm.getRequestCount());
+    }
+
+    @Test public void incompletePrimaryAnalysisDoesNotStopTheFollowingSentenceWithoutAFallbackKey() throws Exception {
+        settings = new SentenceService.Settings(COOKIE, null, settings.config);
+        String next = "The readers who came back later could already see the next analysis.";
+        bay.enqueue(translation("第一句")); bay.enqueue(analysis("While the rain fell,"));
+        bay.enqueue(translation("第二句")); bay.enqueue(analysis(next));
+        JSONObject result = service.pretranslate(settings, Arrays.asList(TEXT, next), () -> true);
+        assertTrue(result.getBoolean("stopped"));
+        assertEquals(1, result.getJSONObject("analysis").getInt("completed"));
+        assertTrue(service.request(settings, "analysis", next, "later").cached);
+        assertEquals(4, bay.getRequestCount());
     }
 
     @Test public void manualAnalysisJoinsArticleAnalysisPreparation() throws Exception {

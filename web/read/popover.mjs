@@ -9,8 +9,11 @@ const RESERVE_TOP = 60;    // fixed reader controls
 // to the web island's height when it isn't there.
 function reserveBottom() {
   try {
-    const value = parseFloat(getComputedStyle(window.top.document.documentElement)
-      .getPropertyValue('--island-reserve'));
+    const shell = window.top.document;
+    const immersive = shell.getElementById('app')?.classList.contains('is-immersive');
+    const value = parseFloat(getComputedStyle(shell.documentElement)
+      .getPropertyValue(immersive ? '--hwfee-nav-inset' : '--island-reserve'));
+    if (immersive && !Number.isFinite(value)) return 0;
     return Number.isFinite(value) ? value : 84;
   } catch { return 84; }
 }
@@ -45,7 +48,7 @@ export function placePopover({ anchor, popover, viewport,
   const bottomLimit = Math.min(viewTop + viewport.height - margin,
     (viewport.layoutHeight ?? viewTop + viewport.height) - reserveBottom);
   const maxWidth = Math.max(0, viewport.width - 2 * margin);
-  const visible = anchor.bottom > topLimit && anchor.top < bottomLimit
+  const visible = anchor.bottom > viewTop && anchor.top < viewTop + viewport.height
     && anchor.right > viewLeft && anchor.left < viewLeft + viewport.width;
   const spaceBelow = Math.max(0, bottomLimit - Math.max(anchor.bottom, topLimit) - gap);
   const spaceAbove = Math.max(0, Math.min(anchor.top, bottomLimit) - topLimit - gap);
@@ -67,7 +70,7 @@ export function placePopover({ anchor, popover, viewport,
   const top = side === 'below' ? Math.max(anchor.bottom, topLimit) + gap : Math.min(anchor.top, bottomLimit) - gap - height;
   const right = viewLeft + viewport.width - margin - Math.min(popover.width, maxWidth);
   const left = Math.min(Math.max(anchor.left, viewLeft + margin), Math.max(viewLeft + margin, right));
-  return { top, left, side, maxHeight, maxWidth, visible };
+  return { top, left, side, maxHeight, maxWidth, visible, available };
 }
 
 export function closePopover() {
@@ -120,7 +123,7 @@ function segmented(tabs, onTab) {
 }
 
 export function openPopover({ anchor, kind = 'sentence', label = '', tabs = null, onTab = null, onClose = null,
-  expectedHeight = null } = {}) {
+  expectedHeight = null, anchorPoint = null } = {}) {
   closePopover();
   if (!anchor) return null;
 
@@ -162,8 +165,8 @@ export function openPopover({ anchor, kind = 'sentence', label = '', tabs = null
     el.style.maxHeight = '';
     el.style.visibility = 'hidden';
     const size = { width: el.offsetWidth, height: el.offsetHeight };
-    const result = placePopover({
-      anchor: { top: bounds.top, bottom: bounds.bottom, left: first.left, right: first.right },
+    const options = {
+      anchor: { top: bounds.top, bottom: bounds.bottom, left: first.left, right: bounds.right },
       popover: size,
       viewport: { width: visibleViewport?.width || window.innerWidth, height: visibleViewport?.height || window.innerHeight,
         left: visibleViewport?.offsetLeft || 0, top: visibleViewport?.offsetTop || 0, layoutHeight: window.innerHeight },
@@ -173,7 +176,20 @@ export function openPopover({ anchor, kind = 'sentence', label = '', tabs = null
       gap: GAP,
       preferredSide: placementSide,
       expectedHeight: typeof expectedHeight === 'function' ? expectedHeight(size.width) : expectedHeight ?? size.height,
-    });
+    };
+    let result = placePopover(options);
+    // A large, wrapped sentence can fill both sides of the viewport. Keep the touched
+    // line visible and show the full sentence in the same card, including after a tab switch.
+    if (anchorPoint && result.visible && result.available < 88) {
+      let closest = first, distance = Infinity;
+      for (const rect of rects) {
+        const dx = Math.max(rect.left - anchorPoint.x, 0, anchorPoint.x - rect.right);
+        const dy = Math.max(rect.top - anchorPoint.y, 0, anchorPoint.y - rect.bottom);
+        const next = dx * dx + dy * dy;
+        if (next < distance) { closest = rect; distance = next; }
+      }
+      result = placePopover({ ...options, anchor: closest });
+    }
     if (!result.visible || (result.maxHeight !== null && result.maxHeight < Math.min(size.height, 88))) {
       closePopover();
       if (result.visible) feedback('屏幕放不下这张卡片', { kind: 'error',

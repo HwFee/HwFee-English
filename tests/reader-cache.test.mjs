@@ -73,6 +73,33 @@ test('saved reader state is readable without network and uses the latest local a
   assert.deepEqual(bridge.cachedState().article, edited);
 });
 
+test('a legacy archive recovers the published sentence boundaries without replacing its local text', async () => {
+  const group = ['A final thought . . .', 'continued on the next page.', '[A Book Title]', 'The argument follows.'];
+  const plain = group.join(' ');
+  let resolve, calls = 0;
+  const { storage, bridge } = await setup({ request: () => {
+    calls++; return new Promise(done => { resolve = done; });
+  } });
+  const article = { date: todayDate(), title: 'Archive', subtitle: '', source: 'https://web.shanbay.com/reading/web-news/articles/jirie',
+    paragraphs: [plain] };
+  const key = 'hwfee:article:' + article.date;
+  storage.setItem(key, JSON.stringify(article));
+  const first = bridge.restoreSentenceGroups(article), second = bridge.restoreSentenceGroups(article);
+  assert.equal(calls, 1);
+  const payload = { body: JSON.stringify({ content: '<para>' + group.map(s => '<sent><![CDATA[' + s + ']]></sent>').join('') + '</para>' }) };
+  resolve(payload);
+  assert.deepEqual(await first, [group]); assert.deepEqual(await second, [group]);
+  const saved = bridge.cachedArticle(article.date);
+  assert.deepEqual(saved.sentenceGroups, [group]);
+  assert.equal(saved.paragraphs[0], plain);
+  await bridge.restoreSentenceGroups(saved); assert.equal(calls, 1);
+  const edited = { ...article, paragraphs: ['My edited text.'], sentenceGroups: undefined };
+  const repair = bridge.restoreSentenceGroups(edited);
+  storage.removeItem(key); resolve(payload);
+  assert.equal(await repair, null);
+  assert.equal(storage.getItem(key), null);
+});
+
 test('an account change cannot restore the previous account daily state or reuse its current article', async () => {
   const healthy = successPlugin();
   let account = 'account-a', articleRequests = 0;

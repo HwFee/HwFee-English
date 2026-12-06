@@ -64,6 +64,18 @@ final class SourceAlign {
         return -1;
     }
 
+    // Some Shanbay articles put a bracketed publication credit before the prose being analysed.
+    private static final java.util.regex.Pattern PUBLICATION_CREDIT = java.util.regex.Pattern.compile(
+            "(?i)\\[[^\\[\\]\\r\\n]{1,100}\\s+(?:magazine|journal|newspaper|press)\\]");
+
+    static boolean isPublicationCredit(String text) {
+        return PUBLICATION_CREDIT.matcher(text.trim()).matches();
+    }
+
+    static org.json.JSONObject publicationCredit(String text) throws org.json.JSONException {
+        return new org.json.JSONObject().put("type", "other").put("label", "出处").put("text", text);
+    }
+
     static boolean blank(String value) {
         if (value == null) return true;
         for (int i = 0; i < value.length(); i++) if (!space(value.charAt(i))) return false;

@@ -64,6 +64,16 @@ public class ShanbaySseClientTest {
         assertEquals(3, body.length()); assertEquals("zh-CN", body.getString("target_lang"));
     }
 
+    @Test public void omittedPublicationCreditDoesNotInvalidateCompleteShanbayComponents() throws Exception {
+        String source = "[Peregrine magazine] This worldview matters.";
+        String events = "event: component\ndata: {\"type\":\"subj\",\"text\":\"This worldview\"}\n\n"
+                + "event: component\ndata: {\"type\":\"pred\",\"text\":\"matters.\"}\n\nevent: done\ndata: {\"status\":\"ok\"}\n\n";
+        org.json.JSONArray parts = parse("analysis", source, events).analysis.getJSONArray("segments");
+        assertEquals(source, parts.getJSONObject(0).getString("text") + parts.getJSONObject(1).getString("text")
+                + parts.getJSONObject(2).getString("text"));
+        assertThrows(ShanbaySseClient.Failure.class, () -> parse("analysis", "[Peregrine magazine] Today " + source, events));
+    }
+
     @Test public void multilineDataCommentsAndFutureTypesHaveABoundedSafeFallback() throws Exception {
         ShanbaySseClient.Result result = parse("analysis", "Hello.", ": comment\nevent: future\ndata: not-json\n\n"
                 + "event: component\ndata: {\"type\":\"new-role\",\ndata: \"text\":\"Hello.\",\"label\":\"服务端标签\"}\n\n"

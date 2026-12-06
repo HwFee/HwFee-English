@@ -80,10 +80,16 @@ test('a narrow visual viewport bounds width and height above the software keyboa
   assert.ok(placed.top + placed.maxHeight <= 468);
 });
 
-test('anchors behind reader chrome or outside the viewport cannot keep a card open', () => {
+test('a visible line near the controls opens within the safe area, while offscreen lines stay hidden', () => {
   const popover = { width: 300, height: 200 };
-  for (const anchor of [{ top: -100, bottom: 40, left: 20, right: 200 },
-    { top: 780, bottom: 800, left: 20, right: 200 }, { top: 100, bottom: 140, left: 400, right: 500 }]) {
+  for (const anchor of [{ top: -100, bottom: 40, left: 20, right: 200 }, { top: 780, bottom: 800, left: 20, right: 200 }]) {
+    const placed = placePopover({ ...base, anchor, popover });
+    assert.equal(placed.visible, true);
+    assert.ok(placed.top >= 60 && placed.top + popover.height <= 760);
+    assert.ok(freeOf(anchor, placed, popover));
+  }
+  for (const anchor of [{ top: -100, bottom: -10, left: 20, right: 200 },
+    { top: 900, bottom: 920, left: 20, right: 200 }, { top: 100, bottom: 140, left: 400, right: 500 }]) {
     assert.equal(placePopover({ ...base, anchor, popover }).visible, false);
   }
 });

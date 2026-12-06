@@ -284,7 +284,7 @@ final class LlmClient {
             }
             return result.put("grammar", points);
         } catch (JSONException error) {
-            throw new TranslationException("长难句分析结果格式无效，请重试");
+            throw new AnalysisFormatException(error);
         }
     }
 
@@ -315,7 +315,11 @@ final class LlmClient {
             if (end <= cursor) continue;
             // Unmatched words have no provider-backed role; never inherit the next span's label.
             if (start > cursor && SourceAlign.hasWord(text.substring(cursor, start))) {
-                throw new JSONException("Unanalysed words");
+                if (cursor != 0 || !SourceAlign.isPublicationCredit(text.substring(0, start))) {
+                    throw new JSONException("Unanalysed words");
+                }
+                parts.put(SourceAlign.publicationCredit(text.substring(0, start)).put("start", 0).put("end", start));
+                cursor = start;
             }
             String type = optionalText(segment, "type");
             if (!ShanbaySseClient.TYPES.contains(type)) type = "other";
@@ -516,7 +520,14 @@ final class LlmClient {
         }
     }
 
-    static final class TranslationException extends IOException {
+    static final class AnalysisFormatException extends TranslationException {
+        AnalysisFormatException(JSONException cause) {
+            super("长难句分析结果格式无效，请重试");
+            initCause(cause);
+        }
+    }
+
+    static class TranslationException extends IOException {
         TranslationException(String message) {
             super(message);
         }

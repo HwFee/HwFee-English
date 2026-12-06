@@ -14,6 +14,7 @@ const CALL_TIMEOUT_MS = 45000;
 let coverBackfill = null;
 let stateRequest = null;
 let sessionScope = null;
+const sentenceRepairs = new WeakMap();
 
 // Both tabs are iframes on the app origin. An iframe receives its own injected Capacitor, but
 // calls made through it never resolve; the top window owns the working bridge.
@@ -71,9 +72,32 @@ function parseContent(xml) {
         const cdata = /<!\[CDATA\[([\s\S]*?)\]\]>/.exec(sentence[1]);
         return decode(cdata ? cdata[1] : sentence[1].replace(/<[^>]+>/g, ' '));
       });
-      return sentences.join(' ').replace(/\s+/g, ' ').trim();
+      return sentences.map(text => text.replace(/\s+/g, ' ').trim()).filter(Boolean);
     })
-    .filter(Boolean);
+    .filter(sentences => sentences.length);
+}
+
+/** Repair pre-upgrade archive entries from their own article, even when today's recommendation has changed. */
+export function restoreSentenceGroups(article) {
+  if (article.sentenceGroups) return Promise.resolve(article.sentenceGroups);
+  const id = /^https:\/\/web\.shanbay\.com\/reading\/web-news\/articles\/([\w-]+)\/?$/.exec(article.source)?.[1];
+  if (!id || !plugin()) return Promise.resolve(null);
+  const previous = sentenceRepairs.get(article);
+  if (previous && Date.now() < previous.until) return previous.promise;
+  const promise = client().request(`/news/articles/${id}?source=1`).then(data => {
+    const groups = parseContent(data.content);
+    if (groups.length !== article.paragraphs.length ||
+        !groups.every((group, i) => group.join(' ') === article.paragraphs[i])) return null;
+    article.sentenceGroups = groups;
+    const cached = readCache(article.date);
+    if (cached?.source === article.source && cached.paragraphs.length === groups.length &&
+        groups.every((group, i) => group.join(' ') === cached.paragraphs[i])) {
+      writeCache({ ...cached, sentenceGroups: groups });
+    }
+    return groups;
+  }).catch(() => null);
+  sentenceRepairs.set(article, { promise, until: Date.now() + 2 * 60000 });
+  return promise;
 }
 
 function cacheKey(date) {
@@ -210,7 +234,8 @@ async function fetchArticle(api, today) {
   }
 
   const data = await api.request(`/news/articles/${id}?source=1`);
-  const paragraphs = parseContent(data.content);
+  const sentenceGroups = parseContent(data.content);
+  const paragraphs = sentenceGroups.map(group => group.join(' '));
   if (!paragraphs.length) throw new Error('文章正文为空');
 
   const article = {
@@ -221,7 +246,7 @@ async function fetchArticle(api, today) {
     sourceName: '扇贝阅读',
     originalSource: data.source?.name_cn || '',
     sourceDate: data.date || '',
-    paragraphs,
+    paragraphs, sentenceGroups,
   };
 
   const cover = data.thumbnail_urls?.[0];

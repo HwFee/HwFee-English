@@ -1,6 +1,6 @@
 // Read tab: 我的精读 home plus the reader, on the on-device Shanbay bridge.
-import { loadState, hasSession, cachedState, cachedArticles, cachedArticle, backfillArticleCovers } from './bridge.mjs';
-import { decorate, initGestures, resetGestures, loadHighlightVocab, setTodayVocabulary, refreshVocabCounts, vocabCounts, articleLegendCounts } from './gestures.mjs';
+import { loadState, hasSession, cachedState, cachedArticles, cachedArticle, backfillArticleCovers, restoreSentenceGroups } from './bridge.mjs';
+import { decorate, initGestures, resetGestures, refineSentenceGroups, loadHighlightVocab, setTodayVocabulary, refreshVocabCounts, vocabCounts, articleLegendCounts } from './gestures.mjs';
 import { closePopover, openPopover } from './popover.mjs';
 import { prepareTranslation } from './pretranslation.mjs';
 import { feedback } from './feedback.mjs';
@@ -27,6 +27,7 @@ let homeScroll = 0;
 let progressFrame = 0;
 let refreshing = false;
 let current = null; // the article open in the reader
+let renderedSentenceGroups = null;
 let saveTimer = 0;
 let pendingRatio = 0;
 let readerNavigation = 0;
@@ -321,7 +322,8 @@ function renderReader(a) {
   });
 
   $('endMark').hidden = false;
-  decorate(article);
+  decorate(article, a.sentenceGroups);
+  renderedSentenceGroups = a.sentenceGroups;
   updateLegend();
   updateProgress();
   document.dispatchEvent(new CustomEvent('hwfee:article', { detail: a }));
@@ -351,6 +353,7 @@ async function openArticle(article, { push = true } = {}) {
   setReading(article.date);
   renderReader(article);
   void syncHighlights();
+  prepareOpenOrDailyArticle();
   await window.top?.hwfeeReadView?.(true);
   if (revision !== readerNavigation) return;
   readerOpening = false;
@@ -493,6 +496,22 @@ function syncHighlights({ force = false, notify = true } = {}) {
   return highlightRequest;
 }
 
+function preparationTarget() {
+  return current || (view.article?.date === localDate() ? view.article : null);
+}
+
+async function prepareOpenOrDailyArticle(force = false) {
+  const article = preparationTarget();
+  if (!article || document.hidden) return;
+  const groups = await restoreSentenceGroups(article);
+  if (article !== preparationTarget() || document.hidden) return;
+  if (current === article && groups && groups !== renderedSentenceGroups && refineSentenceGroups($('article'), groups)) {
+    renderedSentenceGroups = groups;
+  }
+  const saved = getProgress(article.date);
+  void prepareTranslation(article, { force, startParagraph: saved?.state === 'reading' ? saved.para : 0 });
+}
+
 function applyState(next) {
   view.status = 'ready';
   view.connected = true;
@@ -502,7 +521,7 @@ function applyState(next) {
   view.offline = Boolean(next.offline);
   setTodayVocabulary(next.today?.words, next.today?.date);
   if (!view.offline) { refreshCovers(); void syncHighlights(); }
-  if (view.article?.date === localDate()) void prepareTranslation(view.article);
+  prepareOpenOrDailyArticle();
 }
 
 async function refreshCovers() {
@@ -569,6 +588,9 @@ let lastDailyError = '';
 // The shell also calls this on tab entry and Android resume: hidden iframes do not
 // reliably receive visibility events when the native activity returns to the foreground.
 async function prepareDaily({ forceTranslation = false } = {}) {
+  // The open article can be read from the archive while today's sync is still pending.
+  // A retry from Settings must select the same article that produced the status.
+  if (current || forceTranslation) prepareOpenOrDailyArticle(forceTranslation);
   if (!initialized || refreshing) return;
   recheckCounts();
   void syncHighlights();
@@ -598,9 +620,7 @@ async function prepareDaily({ forceTranslation = false } = {}) {
         }
       }
     }
-    if (view.article?.date === localDate()) {
-      void prepareTranslation(view.article, { force: forceTranslation });
-    }
+    if (!current && !forceTranslation) prepareOpenOrDailyArticle();
   })().finally(() => { dailyRequest = null; });
   return dailyRequest;
 }

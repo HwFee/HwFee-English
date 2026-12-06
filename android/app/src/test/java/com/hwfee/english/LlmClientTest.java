@@ -85,6 +85,21 @@ public class LlmClientTest {
         assertThrows(LlmClient.TranslationException.class, () -> client.analyze(KEY, config(), "Birds fly."));
     }
 
+    @Test public void anOmittedPublicationCreditIsPreservedSeparatelyFromTheSubject() throws Exception {
+        String text = "[Peregrine magazine] Birds fly.";
+        enqueueAnswer(validAnalysis().toString());
+        JSONObject parsed = client.analyze(KEY, config(), text);
+        assertEquals(text, joined(parsed));
+        JSONArray pieces = parsed.getJSONArray("segments");
+        assertEquals("[Peregrine magazine] ", pieces.getJSONObject(0).getString("text"));
+        assertEquals("Birds ", pieces.getJSONObject(1).getString("text"));
+        assertEquals(text.indexOf("Birds"), pieces.getJSONObject(1).getInt("start"));
+        for (String missing : new String[]{"[Peregrine magazine] Small birds ", "[These birds] ", "[T]he "}) {
+            enqueueAnswer(validAnalysis().toString());
+            assertThrows(LlmClient.AnalysisFormatException.class, () -> client.analyze(KEY, config(), missing + "Birds fly."));
+        }
+    }
+
     @Test public void analysisRequiresMeaningfulRolesForAllWords() throws Exception {
         for (String label : new String[]{"未分析", "其他", "未知"}) {
             JSONObject raw = validAnalysis();

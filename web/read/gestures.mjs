@@ -1,7 +1,7 @@
 // The three reading gestures: long-press a sentence for its card (长难句分析/翻译),
 // tap a word for its card, and highlight the words you are learning.
 import { openPopover, closePopover, consumeDismissedWordTap, line, skeleton } from './popover.mjs';
-import { splitSentences } from './sentences.mjs';
+import { paragraphSentences } from './sentences.mjs';
 import { translateSentence, analyzeSentence } from './llm.mjs';
 import { analysisDisplaySegments } from './analysis-display.mjs';
 import { feedback } from './feedback.mjs';
@@ -75,9 +75,9 @@ function buildSentence(text) {
   return span;
 }
 
-function buildParagraph(text) {
+function buildParagraph(sentences) {
   const fragment = document.createDocumentFragment();
-  for (const sentence of splitSentences(text)) {
+  for (const sentence of sentences) {
     if (!sentence) continue;
     fragment.append(buildSentence(sentence));
   }
@@ -128,18 +128,32 @@ function applyHighlights() {
   }
 }
 
-export function decorate(root) {
+export function decorate(root, groups) {
   if (!root) return;
   resetGestures(root);
   closePopover();
   articleRoot = root;
-  for (const paragraph of root.querySelectorAll('.para p')) {
+  for (const [i, paragraph] of root.querySelectorAll('.para p').entries()) {
     const source = paragraph.dataset.src ?? paragraph.textContent;
     if (!source) continue;
     paragraph.dataset.src = source;
-    paragraph.replaceChildren(buildParagraph(source));
+    paragraph.replaceChildren(buildParagraph(paragraphSentences(source, groups?.[i])));
   }
   applyHighlights();
+}
+
+/** Refine old cached boundaries without replacing a held sentence or dismissing a card. */
+export function refineSentenceGroups(root, groups) {
+  let changed = false, complete = true;
+  for (const [i, p] of root.querySelectorAll('.para p').entries()) {
+    const parts = paragraphSentences(p.dataset.src, groups?.[i]);
+    if (p.children.length === parts.length && parts.every((text, j) => p.children[j].textContent === text)) continue;
+    if (p.querySelector('.is-anchor') || gestureStates.get(root)?.holding(p)) { complete = false; continue; }
+    p.replaceChildren(buildParagraph(parts));
+    changed = true;
+  }
+  if (changed) applyHighlights();
+  return complete;
 }
 
 // --------------------------------------------------------------------- vocab
@@ -547,7 +561,7 @@ function analysisBody(analysis, sentence) {
 }
 
 /** Shanbay first, cached personal API fallback; request subscriptions end with this card. */
-export function sentenceCard(sentEl) {
+export function sentenceCard(sentEl, anchorPoint = null) {
   const sentence = sentEl.textContent.trim();
   const count = sentence.split(/\s+/).filter(word => /[A-Za-z]/.test(word)).length;
   if (count > 300) { feedback(`已选 ${count} 词，上限 300 词`, { kind: 'error', detail: '请缩小选择范围后重试' }); return null; }
@@ -556,7 +570,7 @@ export function sentenceCard(sentEl) {
   let closed = false;
   const jobs = { analysis: {}, translate: {} };
   const pop = openPopover({
-    anchor: sentEl, kind: 'sentence', label: '句子',
+    anchor: sentEl, anchorPoint, kind: 'sentence', label: '句子',
     // Estimate the completed card before showing a shorter loading skeleton. The selected
     // side stays fixed even if provider labels or the translation exceed this estimate.
     expectedHeight: width => {
@@ -685,9 +699,17 @@ export function initGestures(root) {
   const suppressReleaseClick = () => { suppressClick = true; suppressUntil = Date.now() + 1200; };
   const stopPress = () => { clearTimeout(press?.timer); press = null; };
   const reset = () => { stopPress(); suppressClick = false; suppressUntil = 0; };
-  gestureStates.set(root, { reset });
+  gestureStates.set(root, { reset, holding: paragraph => Boolean(press && paragraph.contains(press.sentence)) });
   const matches = (event) => press && (event.pointerId == null || event.pointerId === press.pointerId);
   const cancel = () => { if (press) suppressReleaseClick(); stopPress(); };
+  const openHeld = held => {
+    if (press !== held || held.opened) return;
+    clearTimeout(held.timer);
+    held.opened = true;
+    suppressReleaseClick();
+    if (!held.sentence.isConnected || root.closest('[hidden]') || document.hidden) { stopPress(); return; }
+    sentenceCard(held.sentence, { x: held.x, y: held.y });
+  };
 
   root.addEventListener('pointerdown', (event) => {
     const dismissed = consumeDismissedWordTap(event.target, event);
@@ -698,19 +720,15 @@ export function initGestures(root) {
     if (dismissed) suppressReleaseClick();
     const sentence = nearestSentence(root, event.target, event.clientX, event.clientY);
     if (!sentence) return;
-    const held = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, timer: 0 };
+    const held = { pointerId: event.pointerId, pointerType: event.pointerType, sentence,
+      x: event.clientX, y: event.clientY, opened: false, timer: 0 };
     press = held;
-    held.timer = setTimeout(() => {
-      if (press !== held) return;
-      held.timer = 0;
-      suppressReleaseClick();
-      if (!sentence.isConnected || root.closest('[hidden]') || document.hidden) { stopPress(); return; }
-      sentenceCard(sentence);
-    }, LONG_PRESS_MS);
+    held.timer = setTimeout(() => openHeld(held), LONG_PRESS_MS);
   });
 
   // A release can land outside the article. Multi-touch outside the article must cancel too.
   document.addEventListener('pointerdown', (event) => {
+    if (event.isPrimary !== false) suppressClick = false;
     if (event.isPrimary === false || !root.contains(event.target)) cancel();
   }, true);
   document.addEventListener('pointerup', (event) => {
@@ -733,13 +751,16 @@ export function initGestures(root) {
     if (window.top !== window) window.top.document.addEventListener('pointerdown', cancel, true);
   } catch { /* Cross-origin standalone embedding. */ }
   root.addEventListener('contextmenu', (event) => {
-    if (event.target.closest?.('.sent')) event.preventDefault();
+    if (!event.target.closest?.('.para')) return;
+    event.preventDefault();
+    if (press && (press.pointerType === 'touch' || press.pointerType === 'pen')) openHeld(press);
   });
 
   // Registered before a card's outside-click listener: releasing a long press must not
   // immediately dismiss its newly opened card or turn into an accidental dictionary lookup.
   document.addEventListener('click', (event) => {
-    if (!root.contains(event.target) || !suppressClick) return;
+    if (!suppressClick) return;
+    if (event.detail === 0 && !(event.pointerId >= 0) && event.clientX === 0 && event.clientY === 0) return;
     suppressClick = false;
     if (Date.now() >= suppressUntil) return;
     event.preventDefault();

@@ -115,20 +115,29 @@ public class LessonStore {
         return data;
     }
 
+    public enum ImportMode { ADD, REPLACE }
+
     public static class Report {
         public final List<String> imported = new ArrayList<>();
+        public final List<String> skipped = new ArrayList<>();
         public final List<String> failed = new ArrayList<>();
     }
 
     public synchronized Report importZip(Uri uri, Context context) throws IOException {
+        return importZip(uri, context, ImportMode.REPLACE);
+    }
+
+    public synchronized Report importZip(Uri uri, Context context, ImportMode mode) throws IOException {
+        if (mode == null) throw new IllegalArgumentException("缺少导入方式");
         Report report = new Report();
         File staging = new File(root.getParentFile(), ".import-" + UUID.randomUUID());
         try {
             new LessonInstaller(root).recover();
             cleanAbandonedImports();
             unzip(uri, context, staging);
-            collectLessons(staging, report);
-            if (report.imported.isEmpty() && report.failed.isEmpty()) {
+            Set<String> existing = mode == ImportMode.ADD ? existingCourseIds() : Collections.emptySet();
+            collectLessons(staging, report, existing);
+            if (report.imported.isEmpty() && report.skipped.isEmpty() && report.failed.isEmpty()) {
                 throw new IOException("压缩包内没有找到可用课程");
             }
         } finally {
@@ -166,7 +175,31 @@ public class LessonStore {
 
     // ------------------------------------------------------- lesson discovery
 
-    private void collectLessons(File staging, Report report) {
+    private Set<String> existingCourseIds() {
+        Set<String> ids = new HashSet<>();
+        File[] entries = root.listFiles();
+        if (entries != null) for (File entry : entries) ids.add(entry.getName());
+        JSONArray lessons = libraryData().optJSONArray("lessons");
+        for (int i = 0; lessons != null && i < lessons.length(); i++) {
+            JSONArray aliases = lessons.optJSONObject(i).optJSONArray("legacyIds");
+            if (aliases != null) for (int j = 0; j < aliases.length(); j++) ids.add(aliases.optString(j));
+        }
+        return ids;
+    }
+
+    private static boolean skipExisting(String id, JSONObject data, Set<String> existing, Report report) {
+        if (report.imported.contains(id) || report.skipped.contains(id)) {
+            throw new IllegalArgumentException("压缩包内课程 ID 重复");
+        }
+        JSONObject course = data.optJSONObject("hwfeeCourse");
+        boolean unified = course != null && course.optInt("schema") == 2;
+        boolean duplicate = existing.contains(id) || unified
+                && (existing.contains("cet4-" + id) || existing.contains("cet6-" + id));
+        if (duplicate) report.skipped.add(id);
+        return duplicate;
+    }
+
+    private void collectLessons(File staging, Report report, Set<String> existing) {
         List<File> players = new ArrayList<>();
         List<File> singles = new ArrayList<>();
         walk(staging, players, singles);
@@ -175,14 +208,14 @@ public class LessonStore {
             File lessonDir = player.getParentFile();
             if (lessonDir == null) continue;
             try {
-                adoptFolderLesson(lessonDir, staging, report);
+                adoptFolderLesson(lessonDir, staging, report, existing);
             } catch (Exception error) {
                 report.failed.add(lessonDir.getName() + "：" + error.getMessage());
             }
         }
         for (File single : singles) {
             try {
-                adoptSingleFileLesson(single, staging, report);
+                adoptSingleFileLesson(single, staging, report, existing);
             } catch (Exception error) {
                 report.failed.add(single.getName() + "：" + error.getMessage());
             }
@@ -230,26 +263,26 @@ public class LessonStore {
      * The same episode ships twice (cet4/ and cet6/) with an identical id in its payload, so the
      * id has to come from the path, not from the lesson data. The level goes in the title instead.
      */
-    private void adoptFolderLesson(File lessonDir, File staging, Report report) throws Exception {
+    private void adoptFolderLesson(File lessonDir, File staging, Report report, Set<String> existing) throws Exception {
         File player = new File(lessonDir, "player.html");
         JSONObject data = lessonData(player);
         if (data == null) throw new IOException("无法读取课程数据");
         String relative = staging.toURI().relativize(lessonDir.toURI()).getPath().replaceAll("/$", "");
         String id = importId(relative, data);
-        if (report.imported.contains(id)) throw new IOException("压缩包内课程 ID 重复");
+        if (skipExisting(id, data, existing, report)) return;
         writeMeta(new File(lessonDir, "meta.json"), id, data, data.has("hwfeeCourse") ? null : levelLabel(relative));
         new LessonInstaller(root).install(lessonDir, id);
         report.imported.add(id);
     }
 
-    private void adoptSingleFileLesson(File file, File staging, Report report) throws Exception {
+    private void adoptSingleFileLesson(File file, File staging, Report report, Set<String> existing) throws Exception {
         String baseName = file.getName().substring(0, file.getName().length() - ".html".length());
         JSONObject data = lessonData(file);
         if (data == null) throw new IOException("无法读取课程数据");
         String relative = staging.toURI().relativize(file.toURI()).getPath();
         String id = importId(relative.replaceAll("\\.html$", ""), data);
         if (id.isEmpty()) id = sanitize(baseName);
-        if (report.imported.contains(id)) throw new IOException("压缩包内课程 ID 重复");
+        if (skipExisting(id, data, existing, report)) return;
         File prepared = new File(staging, ".prepared-" + UUID.randomUUID());
         if (!prepared.mkdirs()) throw new IOException("无法创建课程目录");
         try {

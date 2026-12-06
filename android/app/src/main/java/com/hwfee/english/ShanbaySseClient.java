@@ -51,7 +51,10 @@ final class ShanbaySseClient {
     static final class Failure extends IOException {
         final String code, resetAt;
         Failure(String code, String message) { this(code, message, ""); }
-        Failure(String code, String message, String resetAt) { super(message); this.code = code; this.resetAt = resetAt; }
+        Failure(String code, String message, String resetAt) { this(code, message, resetAt, null); }
+        Failure(String code, String message, String resetAt, Throwable cause) {
+            super(message, cause); this.code = code; this.resetAt = resetAt;
+        }
     }
 
     Result request(String task, String text, String cookie, SentenceCancellation cancellation) throws Failure {
@@ -179,7 +182,9 @@ final class ShanbaySseClient {
                         }
                         if (end <= cursor) break;
                         if (start > cursor && SourceAlign.hasWord(text.substring(cursor, start))) {
-                            throw incompleteAnalysis();
+                            if (cursor != 0 || !SourceAlign.isPublicationCredit(text.substring(0, start))) throw incompleteAnalysis();
+                            segments.put(SourceAlign.publicationCredit(text.substring(0, start)));
+                            cursor = start;
                         }
                         if (SourceAlign.hasWord(part) && !SourceAlign.meaningfulLabel(label)) throw incompleteAnalysis();
                         segments.put(new JSONObject().put("type", type).put("text", text.substring(cursor, end)).put("label", label));
