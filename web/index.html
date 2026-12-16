@@ -139,6 +139,23 @@
             <button class="appearance-seg-btn" type="button" role="radio" data-mode="dark" aria-checked="false" tabindex="-1" disabled>深色</button>
           </div>
         </section>
+
+        <div class="settings-group-label">关于</div>
+        <section class="card update-card" aria-label="应用更新">
+          <div class="settings-card-head">
+            <h2>应用更新</h2>
+            <p class="state" id="updateState" role="status" aria-live="polite">读取中…</p>
+          </div>
+          <p class="update-meta">当前版本 <b id="updateCurrent">—</b></p>
+          <p class="update-meta" id="updateDetail">从 GitHub Releases 检查更新</p>
+          <p class="update-notes" id="updateNotes" hidden></p>
+          <div class="update-meter" id="updateMeter" role="progressbar" aria-label="下载进度"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><i id="updateFill"></i></div>
+          <div class="row update-actions">
+            <button class="btn" id="updateCheck" type="button" disabled>检查更新</button>
+            <button class="btn is-primary" id="updateAction" type="button" hidden>下载更新</button>
+          </div>
+        </section>
       </div>
     </section>
 

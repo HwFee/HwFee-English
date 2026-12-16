@@ -1,6 +1,7 @@
 // Shell: the three tabs, lesson import, and the settings pane.
 import { getUsage, getDeepSeekBalance, getShanbayQuota } from './read/llm.mjs';
 import { hydrateIcons, setIcon, icon } from './icons/icons.mjs';
+import { createUpdateController } from './app-update.mjs';
 
 hydrateIcons();
 
@@ -936,10 +937,13 @@ async function refreshLlmState() {
   }
 }
 
+const updateController = createUpdateController({ api: plugins()?.AppUpdate ?? null, doc: document, notify: toast });
+
 function refreshSettings() {
   refreshShanbayState();
   refreshLlmState();
   void refreshUsage();
+  void updateController.open();
 }
 
 // ------------------------------------------------------------------- usage card

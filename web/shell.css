@@ -902,3 +902,24 @@ main { flex: 1; position: relative; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .mini-player, .cookie-summary-right .chev, .appearance-seg-thumb, .appearance-seg-btn, .appearance-seg::before, .appearance-seg::after { transition: none; }
 }
+
+/* ---------- app update card ---------- */
+.update-card .settings-card-head { margin-bottom: 6px; }
+.update-meta { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ink2); }
+.update-meta b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.update-notes {
+  margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--ink2);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.update-notes[hidden] { display: none; }
+.update-meter { height: 6px; margin-top: 10px; overflow: hidden; border-radius: 999px; background: var(--track); }
+.update-meter[hidden] { display: none; }
+.update-meter > i {
+  display: block; width: 0; height: 100%; border-radius: 999px;
+  background: var(--acc); transition: width .18s linear;
+}
+.update-actions { margin-top: 12px; }
+.update-actions .btn[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .update-meter > i { transition: none; }
+}

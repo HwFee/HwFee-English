@@ -13,7 +13,7 @@ const longAnalysis = { provider: 'shanbay', cached: false, analysis: { schemaVer
 ] } };
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 
-const css = await readFile(new URL('../web/read/gestures.css', import.meta.url), 'utf8');
+const css = (await readFile(new URL('../web/read/gestures.css', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
 const rule = (selector) => {
   const start = css.indexOf(selector + ' {');
   assert.notEqual(start, -1, `missing rule ${selector}`);

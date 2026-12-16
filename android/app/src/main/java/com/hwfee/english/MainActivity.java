@@ -33,6 +33,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ShanbayPlugin.class);
         registerPlugin(LlmPlugin.class);
         registerPlugin(AudioPlugin.class);
+        registerPlugin(AppUpdatePlugin.class);
         registerPlugin(com.hwfee.english.glass.TabBarPlugin.class);
         super.onCreate(savedInstanceState);
 

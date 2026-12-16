@@ -47,13 +47,14 @@ public class NativeBridgeDeviceTest {
                 (() => {
                   const p = window.Capacitor.Plugins;
                   Promise.all([p.Lessons.list(), p.Shanbay.hasCookie(), p.Llm.getConfig(),
-                    p.Audio.nativeControl({action:'state'}), p.TabBar.getMetrics(),
-                    p.TabBar.setState({tab:'listen',hidden:false})])
-                    .then(([library, session, config, audio, metrics]) => {
+                    p.Audio.nativeControl({action:'state'}), p.AppUpdate.getInfo(),
+                    p.TabBar.getMetrics(), p.TabBar.setState({tab:'listen',hidden:false})])
+                    .then(([library, session, config, audio, updateInfo, metrics]) => {
                       window.__hwfeeBridgeTest = {done:true,
                         library: typeof library.data === 'string',
                         session: typeof session.has === 'boolean',
                         config: !!config, audio: typeof audio.position === 'number',
+                        update: typeof updateInfo.versionName === 'string',
                         available: metrics.available, reserve: metrics.reserve,
                         navInset: metrics.navInset,
                         metricsListener: typeof p.TabBar.addListener === 'function'};
@@ -65,7 +66,7 @@ public class NativeBridgeDeviceTest {
         String encoded = evaluate(scenario, "JSON.stringify(window.__hwfeeBridgeTest)");
         JSONObject result = new JSONObject(new org.json.JSONTokener(encoded).nextValue().toString());
         assertFalse(result.toString(), result.has("error"));
-        for (String key : new String[]{"library", "session", "config", "audio", "available", "metricsListener"})
+        for (String key : new String[]{"library", "session", "config", "audio", "update", "available", "metricsListener"})
             assertTrue(key + ": " + result, result.getBoolean(key));
         assertTrue(result.getDouble("reserve") >= 80);
         assertTrue(result.getDouble("navInset") >= 0);

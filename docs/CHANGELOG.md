@@ -2,6 +2,13 @@
 
 版本演进、关键架构调整、安全加固与已记录的自动化/联调验证摘要。所有条目由早期评审与验收记录汇总而来。
 
+## v1.0.14（2026-12-16，`versionCode 15`）
+
+- **设置页应用内更新**：新增「关于」分组与状态胶囊样式的「应用更新」卡片（`web/app-update.mjs`、`web/index.html`、`web/shell.js`、`web/shell.css`）。显示当前版本 `versionName (versionCode)`；进入设置页自动检查（10 分钟节流，并发打开去重）并可手动检查，覆盖未发布、已是最新、发现新版本（含版本号、体积与发布说明预览）、缺少 APK、下载中（进度条与立即取消状态）、已下载、等待系统授权、已打开安装器与可恢复重试状态（如系统缓存被清理触发 `NOT_DOWNLOADED` / `DIGEST_MISMATCH` 时直接回退为「重新下载」）。
+- **原生 `AppUpdate` 插件**：`AppUpdatePlugin.java` / `AppUpdateClient.java` / `AppUpdateSupport.java` 请求公开 GitHub Releases 最新版（过滤 `draft`、`prerelease` 与 `androidTest`/`unsigned` 包，处理 JSON `null` 字段），只接受本仓库 `releases/download/…apk` 的 HTTPS 地址与 GitHub 子域跳转白名单；APK 流式下载至应用缓存 `updates/`（带 `256 MiB` 与预期体积上限、活动连接断开取消及旧缓存清理、已校验缓存复用），下载后与安装前校验大小及可选 `sha256` 摘要，再经 FileProvider 交给系统安装器；Android 8+ 首次缺少「安装未知应用」授权时跳转系统授权页。`AndroidManifest.xml` 加入 `REQUEST_INSTALL_PACKAGES`，`file_paths.xml` 加入 `updates/` 路径，`MainActivity` 注册插件，`NativeBridgeDeviceTest` / `NativeBridgeInstrumentation` 纳入 `AppUpdate.getInfo()` 校验。
+- **继承自 `1.0.13` 开发基线的积累改进**：汇总自 `v1.0.12` 以来的工程与阅读端演进，包括句子预加载/SSE 解析与 `SourceAlign` 对齐改进、`LessonStore` / `LessonsPlugin` 稳健性加固、仓库不变量守卫（`tests/repo-invariants.test.mjs`）、文档链接检查与 JDK 21 校验（`tools/android-build.mjs`），以及规范化 `tests/popover-scroll.test.mjs` 在 Windows CRLF 下的 CSS 换行匹配。
+- **验证**：Web 测试共 293 项全部通过（含 `tests/app-update.test.mjs` 9 项）；Android 本地单测共 210 项（207 项通过，3 项 Windows 符号链接跳过，含 `AppUpdateSupportTest` 15 项与 `MockWebServer` 传输测试）；无头 Chrome 在 `390×844` 与 `326×700` 浅/深色下验证应用更新交互与排版零溢出；`npm run lint:android` 通过（0 错误 / 16 警告）；`npm run check:docs`、`npm run assets:check` 通过。真机上的下载与系统安装器授权流程留待真机验证。
+
 ## v1.0.12 — v7（2026-11-13，`versionCode 13`）
 
 - **外部意图与分享安全**：外部 `VIEW` / `SEND` 导入课程只接受 `content://` URI（含显式 Intent），待处理 URI 原子性消费。

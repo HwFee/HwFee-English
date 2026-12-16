@@ -22,6 +22,7 @@ function fixture({ hang = false, llm } = {}) {
   w.clearTimeout = id => { if (id < 0) timers.delete(id); else clear(id); };
   w.hydrateIcons = () => {}; w.setIcon = () => {}; w.parseCookie = x => x;
   w.icon = () => doc.createElement('span');
+  w.createUpdateController = () => ({ open: async () => {} });
   w.getUsage = args => llm.getUsage(args); w.getDeepSeekBalance = args => llm.getDeepSeekBalance(args);
   w.getShanbayQuota = args => llm.getShanbayQuota(args);
   w.fetch = async () => ({ ok: true, status: 200, text: async () => '<script id="data">' + JSON.stringify({ sentences: [savedItem] }) + '</script>' });

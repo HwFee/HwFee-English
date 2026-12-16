@@ -26,12 +26,21 @@ npm run check:docs
 - Behind an HTTP proxy, configure Gradle and its test JVM with proxy + CA trust while keeping `localhost` excluded for Robolectric/MockWebServer tests.
 - Release builds enable R8 full mode (`android/app/proguard-rules.pro`, `res/raw/keep.xml`). Keep `android/hwfee-release.jks` and `android/keystore.properties` (both gitignored) safe; losing them breaks in-place APK upgrades (`CN=HwFee English, OU=Personal, O=HwFee, C=CN`, SHA-256 `ab63a748ce01b01e3e20e6f4a56abf1ab1bd4944855900aa0c53d853a17eb58c`).
 
+## In-app update releases
+
+Settings → 关于 → 应用更新 checks `https://api.github.com/repos/HwFee/HwFee-English/releases/latest` (drafts and prereleases are ignored; no GitHub token). To publish an update that the app offers:
+
+- Bump `version` in `package.json` and `versionName` / `versionCode` in `android/app/build.gradle` together (`tests/repo-invariants.test.mjs` enforces the name sync).
+- Build the signed release APK and create a GitHub Release tagged `v<versionName>` (e.g. `v1.0.14`) with an `.apk` asset attached (an asset whose name contains `release` is preferred if there are several).
+- Only `https://github.com/HwFee/HwFee-English/releases/download/<tag>/<file>.apk` and GitHub HTTPS redirects are accepted. When GitHub provides an asset `digest` (`sha256:…`), the APK is verified after download and again before install.
+- Installing over the current app relies on Android signature continuity: a debug build cannot overwrite a release build (and vice versa), so test the flow with a signed release APK. On Android 8+ the first install opens the system “安装未知应用” permission page for this app; tapping 安装更新 again after returning continues the install.
+
 ## Device & instrumentation checks
 
 Set `ANDROID_SERIAL` explicitly before running `connected*AndroidTest`:
 
 ```powershell
-# Full 5-plugin R8 release bridge check (requires local keystore; no paid API calls)
+# Full 6-plugin R8 release bridge check (requires local keystore; no paid API calls)
 node tools/android-build.mjs :app:connectedReleaseAndroidTest '-PhwfeeTestBuildType=release' '-PhwfeeTestRunner=com.hwfee.english.NativeBridgeInstrumentation'
 
 # Synthetic AAC two-tone sentence clip check
@@ -80,4 +89,4 @@ node tools\invoke.mjs "Capacitor.Plugins.Lessons.importPath({path:'/data/data/co
 - **Windows symlink tests skip**: `java.io` canonicalisation on Windows keeps reporting the link path, so `LessonPathTest` and `LessonRequestSupportTest` skip symlink cases via `SymlinkSupport` (they run for real on Linux/macOS/Android).
 - **`BuildConfig` is off** under AGP defaults; use `ApplicationInfo.FLAG_DEBUGGABLE` rather than enabling `BuildConfig`.
 - **Two levels, one payload id**: cherina-pod's historical `cet4/` and `cet6/` folders share payload IDs, so imported IDs derive from path/metadata (`LessonStore`).
-- **Pending real-device checks**: arm64-only `base.apk` visual glass parity; real-phone background `PlaybackService` / lock-screen `MediaSession` / Bluetooth `PcmSentence` stopping latency / doze sleep expiry; WeChat OAuth wakeup in `LoginActivity`; paid LLM key round-trip; `HandoutPdfExporter` print UI; spot-checking `< 0.2` Wav2Vec2 confidence boundaries ([LISTENING.md](LISTENING.md)).
+- **Pending real-device checks**: arm64-only `base.apk` visual glass parity; real-phone background `PlaybackService` / lock-screen `MediaSession` / Bluetooth `PcmSentence` stopping latency / doze sleep expiry; WeChat OAuth wakeup in `LoginActivity`; paid LLM key round-trip; `HandoutPdfExporter` print UI; in-app update download and system installer / unknown-sources authorization flow; spot-checking `< 0.2` Wav2Vec2 confidence boundaries ([LISTENING.md](LISTENING.md)).

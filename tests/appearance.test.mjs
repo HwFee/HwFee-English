@@ -13,6 +13,7 @@ function fixture({ fail = false } = {}) {
   let theme = { mode: 'system', dark: true };
   const changes = [];
   w.hydrateIcons = () => {}; w.setIcon = () => {}; w.icon = () => w.document.createElement('span');
+  w.createUpdateController = () => ({ open: async () => {} });
   w.Capacitor = { Plugins: { TabBar: {
     getMetrics: async () => ({ available: false }), addListener: async () => ({ remove() {} }),
     setState: async () => ({}), getAppearance: async () => ({ ...theme }),
