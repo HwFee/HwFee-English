@@ -2,6 +2,11 @@
 
 版本演进、关键架构调整、安全加固与已记录的自动化/联调验证摘要。所有条目由早期评审与验收记录汇总而来。
 
+## v1.0.15（2026-12-16，`versionCode 16`）
+
+- **自托管美国 VPS 更新镜像与主备路由**：针对 GitHub API 限流，在自托管美国 VPS（`dav.hwfee.me:8443/hwfee-english/`，复用 Caddy Let's Encrypt HTTPS 静态服务与 ETag 条件同步定时器 `hwfee-english-sync.timer`）部署发布镜像。`AppUpdateClient.java` 默认优先查询自托管 `latest.json` 并按需回退 GitHub Releases，`AppUpdateSupport.java` 严格放行 `https://dav.hwfee.me:8443/hwfee-english/releases/…apk` 与本仓库 GitHub Releases 下载域名/路径；同步精简设置页更新卡片文案（`web/index.html`、`web/app-update.mjs`）。
+- **验证**：`AppUpdateSupportTest` 新增自托管白名单与 `MockWebServer` 主备回退测试；Web 测试（293 项）、Android 本地单测（211 项，其中 208 项通过、3 项 Windows 符号链接跳过）、`npm run lint:android`（0 错误）、`npm run check:docs`、`npm run assets:check`、无头 Chrome UI 验证及签名 Release APK 构建全部通过。
+
 ## v1.0.14（2026-12-16，`versionCode 15`）
 
 - **设置页应用内更新**：新增「关于」分组与状态胶囊样式的「应用更新」卡片（`web/app-update.mjs`、`web/index.html`、`web/shell.js`、`web/shell.css`）。显示当前版本 `versionName (versionCode)`；进入设置页自动检查（10 分钟节流，并发打开去重）并可手动检查，覆盖未发布、已是最新、发现新版本（含版本号、体积与发布说明预览）、缺少 APK、下载中（进度条与立即取消状态）、已下载、等待系统授权、已打开安装器与可恢复重试状态（如系统缓存被清理触发 `NOT_DOWNLOADED` / `DIGEST_MISMATCH` 时直接回退为「重新下载」）。

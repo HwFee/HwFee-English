@@ -167,10 +167,21 @@ public class AppUpdateSupportTest {
         assertFalse(release.hasUpdate);
     }
 
-    @Test public void downloadUrlAllowlistStaysOnThisRepositoryOverHttps() {
+    @Test public void downloadUrlAllowlistStaysOnThisRepositoryAndMirrorOverHttps() {
         String ok = "https://github.com/HwFee/HwFee-English/releases/download/v1.0.14/app-release.apk";
+        String mirrorOk = "https://dav.hwfee.me:8443/hwfee-english/releases/v1.0.15/HwFee-English-v1.0.15-release.apk";
         assertTrue(AppUpdateSupport.isAllowedDownloadUrl(ok));
+        assertTrue(AppUpdateSupport.isAllowedDownloadUrl(mirrorOk));
         assertFalse(AppUpdateSupport.isAllowedDownloadUrl(ok.replace("https:", "http:")));
+        assertFalse(AppUpdateSupport.isAllowedDownloadUrl(mirrorOk.replace("https:", "http:")));
+        assertFalse(AppUpdateSupport.isAllowedDownloadUrl(
+                "https://dav.hwfee.me/hwfee-english/releases/v1.0.15/HwFee-English-v1.0.15-release.apk"));
+        assertFalse(AppUpdateSupport.isAllowedDownloadUrl(
+                "https://dav.hwfee.me:8080/hwfee-english/releases/v1.0.15/HwFee-English-v1.0.15-release.apk"));
+        assertFalse(AppUpdateSupport.isAllowedDownloadUrl(
+                "https://dav.hwfee.me:8443/other/v1.0.15/HwFee-English-v1.0.15-release.apk"));
+        assertFalse(AppUpdateSupport.isAllowedDownloadUrl(
+                "https://dav.hwfee.me:8443/hwfee-english/releases/v1.0.15/../../evil.apk"));
         assertFalse(AppUpdateSupport.isAllowedDownloadUrl(
                 "https://github.com/HwFee/Other/releases/download/v1.0.14/app-release.apk"));
         assertFalse(AppUpdateSupport.isAllowedDownloadUrl(
@@ -184,10 +195,12 @@ public class AppUpdateSupportTest {
         assertFalse(AppUpdateSupport.isAllowedDownloadUrl(null));
     }
 
-    @Test public void redirectHostsAreLimitedToGitHub() {
+    @Test public void redirectHostsAreLimitedToGitHubAndMirror() {
         assertTrue(AppUpdateSupport.isAllowedAssetHost("https://github.com/HwFee/HwFee-English/releases/download/v1.0.14/app-release.apk"));
         assertTrue(AppUpdateSupport.isAllowedAssetHost("https://objects.githubusercontent.com/github-production-release-asset/x"));
         assertTrue(AppUpdateSupport.isAllowedAssetHost("https://release-assets.githubusercontent.com/x"));
+        assertTrue(AppUpdateSupport.isAllowedAssetHost("https://dav.hwfee.me:8443/hwfee-english/releases/v1.0.15/app-release.apk"));
+        assertFalse(AppUpdateSupport.isAllowedAssetHost("https://dav.hwfee.me/hwfee-english/releases/v1.0.15/app-release.apk"));
         assertFalse(AppUpdateSupport.isAllowedAssetHost("https://.githubusercontent.com/x"));
         assertFalse(AppUpdateSupport.isAllowedAssetHost("https://..githubusercontent.com/x"));
         assertFalse(AppUpdateSupport.isAllowedAssetHost("http://objects.githubusercontent.com/x"));
@@ -234,7 +247,7 @@ public class AppUpdateSupportTest {
             assertEquals("", ok.release.notes);
             RecordedRequest req = server.takeRequest(1, TimeUnit.SECONDS);
             assertNotNull(req);
-            assertEquals("application/vnd.github+json", req.getHeader("Accept"));
+            assertEquals("APPLICATION_JSON", "application/vnd.github+json, application/json", req.getHeader("Accept"));
             assertEquals("2022-11-28", req.getHeader("X-GitHub-Api-Version"));
             assertEquals("HwFee-English/1.0.13", req.getHeader("User-Agent"));
             assertEquals("identity", req.getHeader("Accept-Encoding"));
@@ -253,6 +266,64 @@ public class AppUpdateSupportTest {
             server.enqueue(new MockResponse().setBody("{\"tag_name\":\"v1.0.14\",\"draft\":true,"
                     + "\"assets\":[{\"name\":\"app-release.apk\",\"size\":10,\"browser_download_url\":\"" + apkUrl + "\"}]}"));
             assertTrue(client.check("1.0.13").noRelease);
+        }
+    }
+
+    @Test public void clientPrefersPrimaryMirrorAndFallsBackToSecondaryOnErrorOr404() throws Exception {
+        try (MockWebServer primary = new MockWebServer();
+             MockWebServer fallback = new MockWebServer()) {
+            primary.start();
+            fallback.start();
+            String primaryDownload = primary.url("/download/").toString();
+            String fallbackDownload = fallback.url("/download/").toString();
+            AppUpdateSupport.UrlPolicy policy = new AppUpdateSupport.UrlPolicy() {
+                @Override public boolean allowDownload(String url) {
+                    return url != null && (url.startsWith(primaryDownload) || url.startsWith(fallbackDownload));
+                }
+                @Override public boolean allowRedirect(String url) { return allowDownload(url); }
+            };
+            AppUpdateClient client = new AppUpdateClient(
+                    new String[] { primary.url("/latest.json").toString(), fallback.url("/latest").toString() },
+                    policy, 2000, 2000);
+
+            String primaryJson = "{\"tag_name\":\"v1.0.15\",\"assets\":[{\"name\":\"HwFee-English-v1.0.15-release.apk\","
+                    + "\"size\":10,\"browser_download_url\":\"" + primaryDownload + "v1.0.15/app-release.apk\"}]}";
+            String fallbackJson = "{\"tag_name\":\"v1.0.15\",\"assets\":[{\"name\":\"HwFee-English-v1.0.15-release.apk\","
+                    + "\"size\":10,\"browser_download_url\":\"" + fallbackDownload + "v1.0.15/app-release.apk\"}]}";
+
+            // 1. Primary succeeds -> fallback is never touched.
+            primary.enqueue(new MockResponse().setBody(primaryJson));
+            AppUpdateClient.CheckResult hit = client.check("1.0.14");
+            assertFalse(hit.noRelease);
+            assertEquals("1.0.15", hit.release.version);
+            assertEquals(1, primary.getRequestCount());
+            assertEquals(0, fallback.getRequestCount());
+
+            // 2. Primary 500 -> falls back to secondary.
+            primary.enqueue(new MockResponse().setResponseCode(500));
+            fallback.enqueue(new MockResponse().setBody(fallbackJson));
+            AppUpdateClient.CheckResult recovered = client.check("1.0.14");
+            assertFalse(recovered.noRelease);
+            assertEquals(fallbackDownload + "v1.0.15/app-release.apk", recovered.release.apkUrl);
+
+            // 3. Primary 404 -> falls back to secondary; both 404 -> noRelease.
+            primary.enqueue(new MockResponse().setResponseCode(404));
+            fallback.enqueue(new MockResponse().setBody(fallbackJson));
+            assertFalse(client.check("1.0.14").noRelease);
+
+            primary.enqueue(new MockResponse().setResponseCode(404));
+            fallback.enqueue(new MockResponse().setResponseCode(404));
+            assertTrue(client.check("1.0.14").noRelease);
+
+            // 4. Both rate-limited -> RATE_LIMITED propagates.
+            primary.enqueue(new MockResponse().setResponseCode(429));
+            fallback.enqueue(new MockResponse().setResponseCode(429));
+            try {
+                client.check("1.0.14");
+                fail("expected RATE_LIMITED");
+            } catch (AppUpdateClient.Failure failure) {
+                assertEquals("RATE_LIMITED", failure.code);
+            }
         }
     }
 

@@ -15,15 +15,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Network transport for in-app updates against GitHub Releases (or loopback MockWebServer
- * fixtures in tests): checks latest release metadata and downloads/verifies the APK safely.
+ * Network transport for in-app updates: checks the self-hosted US VPS mirror first and
+ * falls back to GitHub Releases (or loopback MockWebServer fixtures in tests), then
+ * downloads and verifies the APK safely.
  */
 final class AppUpdateClient {
     static final int MAX_RELEASE_BYTES = 256 * 1024;
     static final int MAX_REDIRECTS = 5;
     static final long PROGRESS_INTERVAL_MS = 200;
 
-    private final String releasesApi;
+    private final String[] releasesApis;
     private final AppUpdateSupport.UrlPolicy policy;
     private final int checkConnectTimeoutMs;
     private final int checkReadTimeoutMs;
@@ -76,19 +77,26 @@ final class AppUpdateClient {
     }
 
     AppUpdateClient() {
-        this(AppUpdateSupport.RELEASES_API, AppUpdateSupport.GITHUB_POLICY,
-                10_000, 15_000, 15_000, 30_000);
+        this(new String[] { AppUpdateSupport.MIRROR_RELEASES_API, AppUpdateSupport.RELEASES_API },
+                AppUpdateSupport.GITHUB_POLICY, 8_000, 10_000, 15_000, 30_000);
     }
 
     AppUpdateClient(String releasesApi, AppUpdateSupport.UrlPolicy policy,
                     int connectTimeoutMs, int readTimeoutMs) {
-        this(releasesApi, policy, connectTimeoutMs, readTimeoutMs, connectTimeoutMs, readTimeoutMs);
+        this(new String[] { releasesApi }, policy,
+                connectTimeoutMs, readTimeoutMs, connectTimeoutMs, readTimeoutMs);
     }
 
-    private AppUpdateClient(String releasesApi, AppUpdateSupport.UrlPolicy policy,
+    AppUpdateClient(String[] releasesApis, AppUpdateSupport.UrlPolicy policy,
+                    int connectTimeoutMs, int readTimeoutMs) {
+        this(releasesApis, policy,
+                connectTimeoutMs, readTimeoutMs, connectTimeoutMs, readTimeoutMs);
+    }
+
+    private AppUpdateClient(String[] releasesApis, AppUpdateSupport.UrlPolicy policy,
                             int checkConnectTimeoutMs, int checkReadTimeoutMs,
                             int downloadConnectTimeoutMs, int downloadReadTimeoutMs) {
-        this.releasesApi = releasesApi;
+        this.releasesApis = releasesApis == null ? new String[0] : releasesApis.clone();
         this.policy = policy;
         this.checkConnectTimeoutMs = checkConnectTimeoutMs;
         this.checkReadTimeoutMs = checkReadTimeoutMs;
@@ -97,15 +105,38 @@ final class AppUpdateClient {
     }
 
     CheckResult check(String currentVersion) throws Failure {
+        if (releasesApis.length == 0) {
+            throw new Failure("NETWORK_ERROR", "无法连接更新服务，请检查网络后重试");
+        }
+        Failure lastFailure = null;
+        boolean sawNoRelease = false;
+        for (String apiUrl : releasesApis) {
+            if (apiUrl == null || apiUrl.isEmpty()) continue;
+            try {
+                CheckResult result = checkSingle(apiUrl, currentVersion);
+                if (!result.noRelease) return result;
+                sawNoRelease = true;
+            } catch (Failure failure) {
+                lastFailure = failure;
+            }
+        }
+        if (sawNoRelease && lastFailure == null) {
+            return new CheckResult(true, null);
+        }
+        throw lastFailure != null ? lastFailure
+                : new Failure("NETWORK_ERROR", "无法连接更新服务，请检查网络后重试");
+    }
+
+    private CheckResult checkSingle(String apiUrl, String currentVersion) throws Failure {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(releasesApi).openConnection();
+            connection = (HttpURLConnection) new URL(apiUrl).openConnection();
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(checkConnectTimeoutMs);
             connection.setReadTimeout(checkReadTimeoutMs);
             connection.setUseCaches(false);
             connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept", "application/vnd.github+json");
+            connection.setRequestProperty("Accept", "application/vnd.github+json, application/json");
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
             connection.setRequestProperty("User-Agent", "HwFee-English/" + currentVersion);
             connection.setRequestProperty("Accept-Encoding", "identity");
@@ -136,7 +167,7 @@ final class AppUpdateClient {
         } catch (Failure failure) {
             throw failure;
         } catch (IOException | RuntimeException error) {
-            throw new Failure("NETWORK_ERROR", "无法连接 GitHub 检查更新，请检查网络后重试");
+            throw new Failure("NETWORK_ERROR", "无法连接更新服务，请检查网络后重试");
         } finally {
             if (connection != null) connection.disconnect();
         }

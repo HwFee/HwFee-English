@@ -78,7 +78,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
   function view() {
     const latest = release?.latestVersion ? `v${release.latestVersion}` : '';
     const out = {
-      state: '读取中…', ok: false, detail: '从 GitHub Releases 检查更新', notes: '',
+      state: '读取中…', ok: false, detail: '检查应用最新版本', notes: '',
       checkLabel: '检查更新', checkDisabled: true,
       showAction: false, actionLabel: '', actionDisabled: false, primary: true,
       meter: null,
@@ -96,18 +96,18 @@ export function createUpdateController({ api, doc = document, notify = () => {},
         break;
       case 'checking':
         out.state = '正在检查…';
-        out.detail = '正在查询 GitHub Releases…';
+        out.detail = '正在查询最新版本…';
         out.checkLabel = '检查中…';
         break;
       case 'noRelease':
         out.state = '暂无发布';
-        out.detail = 'GitHub 仓库尚未发布 Release';
+        out.detail = '暂未发布可用版本';
         out.checkDisabled = false;
         break;
       case 'current':
         out.state = '已是最新';
         out.ok = true;
-        out.detail = latest ? `最新版本 ${latest} · GitHub Releases` : 'GitHub Releases';
+        out.detail = latest ? `最新版本 ${latest}` : '当前已是最新版本';
         out.checkDisabled = false;
         break;
       case 'missing':
@@ -119,7 +119,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
         const sizeText = formatBytes(release?.apkSize) || '大小未知';
         out.state = '发现新版本';
         out.ok = true;
-        out.detail = latest ? `新版本 ${latest} · 安装包 ${sizeText}` : `安装包 ${sizeText} · GitHub Releases`;
+        out.detail = latest ? `新版本 ${latest} · 安装包 ${sizeText}` : `安装包 ${sizeText}`;
         out.notes = notesPreview(release?.notes);
         out.checkDisabled = false;
         out.showAction = true;

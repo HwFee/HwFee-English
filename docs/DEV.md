@@ -28,11 +28,12 @@ npm run check:docs
 
 ## In-app update releases
 
-Settings → 关于 → 应用更新 checks `https://api.github.com/repos/HwFee/HwFee-English/releases/latest` (drafts and prereleases are ignored; no GitHub token). To publish an update that the app offers:
+Settings → 关于 → 应用更新 checks the US VPS mirror `https://dav.hwfee.me:8443/hwfee-english/latest.json` first and falls back to `https://api.github.com/repos/HwFee/HwFee-English/releases/latest` (drafts and prereleases are ignored; no GitHub token required in the app). To publish an update that the app offers:
 
 - Bump `version` in `package.json` and `versionName` / `versionCode` in `android/app/build.gradle` together (`tests/repo-invariants.test.mjs` enforces the name sync).
-- Build the signed release APK and create a GitHub Release tagged `v<versionName>` (e.g. `v1.0.14`) with an `.apk` asset attached (an asset whose name contains `release` is preferred if there are several).
-- Only `https://github.com/HwFee/HwFee-English/releases/download/<tag>/<file>.apk` and GitHub HTTPS redirects are accepted. When GitHub provides an asset `digest` (`sha256:…`), the APK is verified after download and again before install.
+- Build the signed release APK and create a GitHub Release tagged `v<versionName>` (e.g. `v1.0.15`) with an `.apk` asset attached (an asset whose name contains `release` is preferred if there are several).
+- Sync the release onto the US VPS (`dav.hwfee.me:8443`): `hwfee-english-sync.timer` polls GitHub Releases every 10 minutes using `If-None-Match` ETags, or publish immediately without waiting for GitHub rate limits via `/opt/hwfee-english/sync-release.py --local-apk <apk> --tag v<versionName>`.
+- Only `https://dav.hwfee.me:8443/hwfee-english/releases/<tag>/<file>.apk` and `https://github.com/HwFee/HwFee-English/releases/download/<tag>/<file>.apk` (plus GitHub HTTPS asset redirects) are accepted. When `digest` (`sha256:…`) is present, the APK is verified after download and again before install.
 - Installing over the current app relies on Android signature continuity: a debug build cannot overwrite a release build (and vice versa), so test the flow with a signed release APK. On Android 8+ the first install opens the system “安装未知应用” permission page for this app; tapping 安装更新 again after returning continues the install.
 
 ## Device & instrumentation checks

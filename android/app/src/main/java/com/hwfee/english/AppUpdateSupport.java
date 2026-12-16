@@ -21,6 +21,11 @@ import java.util.regex.Pattern;
 final class AppUpdateSupport {
     static final String RELEASES_API =
             "https://api.github.com/repos/HwFee/HwFee-English/releases/latest";
+    static final String MIRROR_RELEASES_API =
+            "https://dav.hwfee.me:8443/hwfee-english/latest.json";
+    static final String MIRROR_HOST = "dav.hwfee.me";
+    static final int MIRROR_PORT = 8443;
+    static final String MIRROR_DOWNLOAD_PREFIX = "/hwfee-english/releases/";
     static final String DOWNLOAD_PREFIX =
             "https://github.com/HwFee/HwFee-English/releases/download/";
     static final int MAX_NOTES_CHARS = 4000;
@@ -171,35 +176,46 @@ final class AppUpdateSupport {
         try {
             URI uri = new URI(url);
             String path = uri.getPath();
-            if (path == null || !path.startsWith("/HwFee/HwFee-English/releases/download/")
-                    || !path.toLowerCase(Locale.US).endsWith(".apk")) {
+            if (path == null || !path.toLowerCase(Locale.US).endsWith(".apk")) {
                 return false;
             }
             if (path.contains("/../") || path.endsWith("/..") || path.contains("/./") || path.contains("\\")) {
                 return false;
             }
-            return "https".equalsIgnoreCase(uri.getScheme())
-                    && "github.com".equalsIgnoreCase(uri.getHost())
-                    && (uri.getPort() == -1 || uri.getPort() == 443)
-                    && uri.getUserInfo() == null;
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) {
+                return false;
+            }
+            String host = uri.getHost() == null ? "" : uri.getHost();
+            int port = uri.getPort();
+            boolean isGithub = "github.com".equalsIgnoreCase(host)
+                    && (port == -1 || port == 443)
+                    && path.startsWith("/HwFee/HwFee-English/releases/download/");
+            boolean isMirror = MIRROR_HOST.equalsIgnoreCase(host)
+                    && port == MIRROR_PORT
+                    && path.startsWith(MIRROR_DOWNLOAD_PREFIX);
+            return isGithub || isMirror;
         } catch (Exception error) {
             return false;
         }
     }
 
-    /** Hosts GitHub may redirect a release asset download to (never anything else). */
+    /** Hosts the app may redirect or download an approved release APK from. */
     static boolean isAllowedAssetHost(String url) {
         if (url == null || url.isEmpty()) return false;
         try {
             URI uri = new URI(url);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) {
+                return false;
+            }
             String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
+            int port = uri.getPort();
             boolean validSubdomain = host.length() > GITHUB_ASSET_SUFFIX.length()
                     && host.endsWith(GITHUB_ASSET_SUFFIX)
                     && host.charAt(host.length() - GITHUB_ASSET_SUFFIX.length() - 1) != '.';
-            return "https".equalsIgnoreCase(uri.getScheme())
-                    && (host.equals("github.com") || validSubdomain)
-                    && (uri.getPort() == -1 || uri.getPort() == 443)
-                    && uri.getUserInfo() == null;
+            boolean isGithub = (host.equals("github.com") || validSubdomain)
+                    && (port == -1 || port == 443);
+            boolean isMirror = MIRROR_HOST.equalsIgnoreCase(host) && port == MIRROR_PORT;
+            return isGithub || isMirror;
         } catch (Exception error) {
             return false;
         }

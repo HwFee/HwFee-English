@@ -1,6 +1,6 @@
 # HwFee English
 
-整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.14` / `versionCode 15`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航为基于 `io.github.kyant0:backdrop` 实现的 Compose 液态玻璃标签栏。
+整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.15` / `versionCode 16`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航为基于 `io.github.kyant0:backdrop` 实现的 Compose 液态玻璃标签栏。
 
 ## 核心能力
 
@@ -17,7 +17,7 @@
   - 原生 Compose 液态玻璃底栏（`TabBar` / `GlassHost` / `LiquidBottomTabs`），支持跨标签悬浮迷你播放器与外观切换（`跟随系统` / `浅色` / `深色`）。
   - 扇贝账号支持应用内 `LoginActivity` 登录取 Cookie 或手动粘贴 `Cookie` / cURL；Cookie 与个人 API Key 均加密保存在 Android Keystore（`Vault`，别名 `hwfee.vault.v1`），绝不回传给 WebView。
   - 设置页内含扇贝账户剩余额度独立刷新、DeepSeek 账户余额查询与本地 30 天调用/Token/缓存/预加载用量统计，以及 `PasswordDots.woff2` 等宽圆点密码掩码。
-  - **应用内更新**：设置页「关于 · 应用更新」显示当前版本并自动/手动检查 GitHub Releases 最新版；原生 `AppUpdatePlugin` 下载 APK（进度事件、可取消、大小与 SHA-256 校验）后经 FileProvider 交给系统安装器，Android 8+ 首次安装引导授权「安装未知应用」。
+  - **应用内更新**：设置页「关于 · 应用更新」显示当前版本并自动/手动检查最新版（优先走自托管美国 VPS 镜像 `https://dav.hwfee.me:8443/hwfee-english/latest.json`，不可用时回退 GitHub Releases）；原生 `AppUpdatePlugin` 下载 APK（进度事件、可取消、大小与 SHA-256 校验）后经 FileProvider 交给系统安装器，Android 8+ 首次安装引导授权「安装未知应用」。
 
 ## 仓库结构
 
@@ -61,7 +61,7 @@ HwFee-English/
 - **Iframe 桥接约定**：`精听` 与 `精读` 均运行在 Shell 的同源 `<iframe>` 内，调用 Capacitor 插件必须走 `window.top.Capacitor`，否则子框架内独立注入的桥接调用将永久挂起。
 - **课程 ID 与兼容性**：早期 `cet4/` 与 `cet6/` 目录存在相同课程 payload ID，导入时由目录路径生成稳定 ID 并将旧 ID 与逐句时间轴记入 `hwfeeCourse`（`legacyIds`、`legacyTimeline`），支持旧学习进度无损迁移到修订版统一课程。
 - **接口细节约定**：向扇贝生词本写入（`POST /wordscollection/words`）必须附带 `business_id: 1`；长难句分析要求保留原文全部词形与空白（通过 `SourceAlign.java` 对齐），不接受占位标签或残缺片段。
-- **应用内更新边界**：`AppUpdatePlugin` 不接受 WebView 传入的下载地址，只使用 GitHub Releases API 解析出的本仓库 `https://github.com/HwFee/HwFee-English/releases/download/…apk` 及其 HTTPS 跳转；下载完成后校验大小与可选的 `sha256` 摘要，最终仍由 Android 按签名校验安装，覆盖安装必须沿用同一 release 签名。
+- **应用内更新边界**：`AppUpdatePlugin` 不接受 WebView 传入的下载地址，只使用自托管美国 VPS 镜像（`https://dav.hwfee.me:8443/hwfee-english/releases/…apk`）及本仓库 GitHub Releases（`https://github.com/HwFee/HwFee-English/releases/download/…apk` 及其 HTTPS 跳转）解析出的官方安装包地址；下载完成后校验大小与可选的 `sha256` 摘要，最终仍由 Android 按签名校验安装，覆盖安装必须沿用同一 release 签名。
 - **硬件加速 WebView 与液态玻璃底栏**：`WebView` 必须保持 `LAYER_TYPE_HARDWARE` 以确保 `backdrop` 能正确采集固定定位与滤镜内容；需要避让底栏的页面元素使用 CSS 变量 `--island-reserve`。
 
 ## 快速开始

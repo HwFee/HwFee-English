@@ -27,9 +27,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * In-app application updates from the public GitHub Releases page:
- * check the latest release, download the APK with progress and integrity checks, then
- * hand it to the system installer. No secrets or user data leave the device.
+ * In-app application updates: queries the US VPS release mirror with GitHub Releases
+ * fallback, downloads the APK with progress and integrity checks, then hands it to the
+ * system installer. No secrets or user data leave the device.
  */
 @CapacitorPlugin(name = "AppUpdate")
 public class AppUpdatePlugin extends Plugin {
@@ -69,7 +69,7 @@ public class AppUpdatePlugin extends Plugin {
         }
     }
 
-    /** Queries the latest GitHub Release; 404 means the repository has no release yet. */
+    /** Queries the update mirror (and GitHub Releases fallback); 404 means no release yet. */
     @PluginMethod
     public void check(PluginCall call) {
         REQUESTS.execute(() -> {
@@ -118,7 +118,7 @@ public class AppUpdatePlugin extends Plugin {
             } catch (AppUpdateClient.Failure failure) {
                 call.reject(failure.getMessage(), failure.code);
             } catch (Exception error) {
-                call.reject("无法连接 GitHub 检查更新，请检查网络后重试", "NETWORK_ERROR");
+                call.reject("无法连接更新服务，请检查网络后重试", "NETWORK_ERROR");
             }
         });
     }
