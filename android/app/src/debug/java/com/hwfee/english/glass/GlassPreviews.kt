@@ -4,16 +4,14 @@ import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,25 +19,36 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.neoruaa.glasmio.core.GlassAppearance
+import io.github.neoruaa.glasmio.core.GlasmioTheme
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.icons.GlasmioIconProvider
 
 @Composable
-private fun PreviewSurface(content: @Composable (Backdrop) -> Unit) {
+private fun PreviewSurface(chrome: @Composable BoxScope.() -> Unit) {
     val dark = isSystemInDarkTheme()
-    val backdrop = rememberLayerBackdrop()
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()
-            .background(if (dark) Color.Black else Color(0xFFF5F5F7))
-            .layerBackdrop(backdrop).padding(24.dp)) {
-            repeat(4) {
-                BasicText("HwFee English · ${it + 1}",
-                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                    style = TextStyle(color = if (dark) Color.White else Color.Black, fontSize = 18.sp))
-            }
+    GlasmioTheme(
+        isDark = dark,
+        appearance = GlassAppearance(liquidGlassEnabled = true, adaptiveColorScheme = true),
+    ) {
+        GlasmioIconProvider(resolver = hwfeeIconResolver) {
+            GlasmioBackdropHost(
+                sampledContentClipped = true,
+                modifier = Modifier.fillMaxSize(),
+                sampledContent = {
+                    Column(Modifier.fillMaxSize()
+                        .background(if (dark) Color.Black else Color(0xFFF5F5F7))
+                        .padding(24.dp)) {
+                        repeat(4) {
+                            BasicText("HwFee English · ${it + 1}",
+                                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                style = TextStyle(color = if (dark) Color.White else Color.Black, fontSize = 18.sp))
+                        }
+                    }
+                },
+                overlayContent = { chrome() },
+            )
         }
-        Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) { content(backdrop) }
     }
 }
 
@@ -48,24 +57,19 @@ private fun PreviewSurface(content: @Composable (Backdrop) -> Unit) {
     uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun GlassTabBarPreview() {
-    PreviewSurface { GlassTabBar(it, collapse = 0f) }
+    PreviewSurface {
+        Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) { GlassTabBar(collapse = 0f) }
+    }
 }
 
-@Preview(name = "Liquid tabs · light", widthDp = 390, heightDp = 220)
-@Preview(name = "Liquid tabs · dark", widthDp = 390, heightDp = 220,
+@Preview(name = "Glass action · light", widthDp = 390, heightDp = 160)
+@Preview(name = "Glass action · dark", widthDp = 390, heightDp = 160,
     uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
-fun LiquidBottomTabsPreview() {
-    var selected by remember { mutableIntStateOf(0) }
-    val ink = if (isSystemInDarkTheme()) Color.White else Color.Black
-    PreviewSurface { backdrop ->
-        LiquidBottomTabs({ selected }, { selected = it }, backdrop, tabsCount = 3,
-            modifier = Modifier.padding(12.dp)) {
-            listOf("精听", "阅读", "设置").forEachIndexed { index, label ->
-                LiquidBottomTab(onClick = { selected = index }) {
-                    BasicText(label, style = TextStyle(color = ink, fontSize = 14.sp))
-                }
-            }
+fun GlassActionPreview() {
+    PreviewSurface {
+        Box(Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()) {
+            GlassAction(collapse = 0f)
         }
     }
 }
