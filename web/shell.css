@@ -312,6 +312,7 @@ main { flex: 1; position: relative; overflow: hidden; }
 
 .toast.is-on { opacity: 1; transform: translateX(-50%); }
 .toast[hidden] { display: none; }
+.hwfee-native-chrome .toast { display: none; }
 
 .toast-mark {
   flex: none;

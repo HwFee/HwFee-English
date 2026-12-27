@@ -43,6 +43,8 @@ function toast(message, options = {}) {
     action.type = 'button'; action.className = 'toast-action'; action.textContent = '撤销';
     action.onclick = () => {
       clearTimeout(toastTimer); toastEl.classList.remove('is-on'); toastEl.hidden = true;
+      activeToastUndo = null;
+      pushToast({ visible: false, seq: ++toastSeq });
       undo();
     };
     children.push(action);
@@ -51,14 +53,18 @@ function toast(message, options = {}) {
   toastEl.hidden = false;
   requestAnimationFrame(() => toastEl.classList.add('is-on'));
   clearTimeout(toastTimer);
+  activeToastUndo = typeof undo === 'function' ? undo : null;
+  pushToast({ visible: true, message: String(message ?? ''), detail: String(detail || ''), kind, hasUndo: Boolean(activeToastUndo), seq: ++toastSeq });
   if (kind === 'progress') return;
   toastTimer = setTimeout(() => {
     toastEl.classList.remove('is-on');
     toastTimer = setTimeout(() => {
       toastEl.hidden = true;
+      activeToastUndo = null;
       const pending = deferredToast;
       deferredToast = null;
       if (pending) toast(pending.message, pending.options);
+      else pushToast({ visible: false, seq: ++toastSeq });
     }, 220);
   }, ms);
 }
@@ -72,6 +78,13 @@ function plugins() {
 // The native liquid-glass bar replaces the web island when the plugin exists.
 const tabBarApi = plugins()?.TabBar ?? null;
 let nativeChromeFailed = false;
+let activeToastUndo = null;
+let toastSeq = 0;
+function pushToast(payload) {
+  if (tabBarApi && !nativeChromeFailed && typeof tabBarApi.setToast === 'function') {
+    tabBarApi.setToast(payload)?.catch?.(() => {});
+  }
+}
 function useNativeChrome(enabled) {
   document.documentElement.classList.toggle('hwfee-native-chrome', enabled);
   const tabs = document.querySelector('.tabs');
@@ -96,6 +109,7 @@ function fallbackChrome() {
   // A bridge that applied a state but lost its reply must not leave duplicate bars.
   tabBarApi?.setState({ hidden: true }).catch(() => {});
   tabBarApi?.setReaderChrome?.({ visible: false })?.catch(() => {});
+  tabBarApi?.setToast?.({ visible: false })?.catch?.(() => {});
 }
 
 function applyNativeMetrics(m) {
@@ -119,6 +133,17 @@ if (tabBarApi) {
   });
   tabBarApi.addListener('readerChromeAction', ({ action }) => {
     if (state.tab === 'read') readFrame.contentWindow?.hwfeeReaderChromeAction?.(action);
+  });
+  tabBarApi.addListener('toastAction', ({ action }) => {
+    if (action === 'undo' && typeof activeToastUndo === 'function') {
+      const fn = activeToastUndo;
+      activeToastUndo = null;
+      clearTimeout(toastTimer);
+      toastEl.classList.remove('is-on');
+      toastEl.hidden = true;
+      pushToast({ visible: false, seq: ++toastSeq });
+      fn();
+    }
   });
 }
 
