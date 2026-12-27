@@ -1,7 +1,6 @@
 package com.hwfee.english.glass
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -34,7 +33,7 @@ fun GlassAction(collapse: Float) {
     if (tab > 1 || collapse >= 1f) return
     val refresh = tab == 1
     val busy = if (refresh) GlassState.refreshBusy.value else GlassState.importBusy.value
-    val dark = isSystemInDarkTheme()
+    val dark = GlassState.isDark.value
     val color = if (busy) Color(0xFF0071E3) else if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
     val label = if (refresh) "刷新今天的一篇" else "导入课程"
     val rotation = if (busy && refresh) {

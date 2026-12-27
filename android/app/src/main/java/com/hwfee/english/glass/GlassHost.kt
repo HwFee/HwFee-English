@@ -4,7 +4,6 @@ import android.app.Activity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,21 +15,25 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.SideEffect
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
+import com.hwfee.english.Appearance
 import io.github.neoruaa.glasmio.core.GlassAppearance
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.icons.GlasmioIconProvider
+import kotlinx.coroutines.delay
 
 /** Reparents the WebView into a ComposeView whose backdrop the tab bar samples. */
 object GlassHost {
     @JvmStatic
     fun installGlassHost(activity: Activity, webView: WebView) {
         GlassState.hostInstalled = false
+        GlassState.updateDark(Appearance.isDark(activity, Appearance.getMode(activity)))
         val parent = webView.parent as? ViewGroup ?: return
         val index = parent.indexOfChild(webView)
         parent.removeView(webView)
@@ -46,7 +49,7 @@ object GlassHost {
         }
         host.setContent {
             GlasmioTheme(
-                isDark = isSystemInDarkTheme(),
+                isDark = GlassState.isDark.value,
                 appearance = GlassAppearance(liquidGlassEnabled = true, adaptiveColorScheme = true),
             ) {
                 GlasmioIconProvider(resolver = hwfeeIconResolver) {
@@ -60,6 +63,11 @@ object GlassHost {
                     // A quick back can reverse the target before an animation frame starts.
                     SideEffect {
                         if (collapse == (if (hidden) 1f else 0f)) GlassState.chromeSettled(hidden)
+                    }
+                    // Under heavy load or software GPU, ensure setState({hidden}) never hangs past 2s.
+                    LaunchedEffect(hidden) {
+                        delay(350L)
+                        GlassState.chromeSettled(hidden)
                     }
                     GlasmioBackdropHost(
                         sampledContentClipped = true,

@@ -75,4 +75,11 @@ class GlassStateTest {
         assertTrue(GlassState.readerCanShrink.value)
         assertTrue(GlassState.readerCanGrow.value)
     }
+
+    @Test fun darkModeUpdatesCleanly() {
+        GlassState.updateDark(true)
+        assertTrue(GlassState.isDark.value)
+        GlassState.updateDark(false)
+        assertFalse(GlassState.isDark.value)
+    }
 }

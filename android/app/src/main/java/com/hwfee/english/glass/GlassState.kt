@@ -20,6 +20,7 @@ object GlassState {
     val readerChromeVisible = mutableStateOf(false)
     val readerCanShrink = mutableStateOf(true)
     val readerCanGrow = mutableStateOf(true)
+    val isDark = mutableStateOf(false)
     private var settledHidden: Boolean? = false
     private val waiting = mutableListOf<PluginCall>()
     var plugin: TabBarPlugin? = null
@@ -63,6 +64,11 @@ object GlassState {
         val calls = waiting.toList()
         waiting.clear()
         calls.forEach { it.resolve(JSObject().put("settled", settled)) }
+    }
+
+    @JvmStatic
+    fun updateDark(dark: Boolean) {
+        isDark.value = dark
     }
 
     fun updateNavigationInset(bottom: Int) {
@@ -170,7 +176,9 @@ class TabBarPlugin : Plugin() {
         activity.runOnUiThread {
             try {
                 Appearance.setMode(activity, mode)
-                call.resolve(JSObject().put("mode", mode).put("dark", Appearance.isDark(activity, mode)))
+                val dark = Appearance.isDark(activity, mode)
+                GlassState.updateDark(dark)
+                call.resolve(JSObject().put("mode", mode).put("dark", dark))
             } catch (error: IllegalArgumentException) {
                 call.reject("Unknown appearance mode", error)
             }

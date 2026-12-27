@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,8 +66,8 @@ fun GlassReaderChrome(modifier: Modifier = Modifier) {
 
     val backdrop: Backdrop = LocalGlassBackdrop.current
 
-    val dark = isSystemInDarkTheme()
-    val ink = if (dark) Color(0xFFF2F2F7) else Color(0xFF1C1C1E)
+    val dark = GlassState.isDark.value
+    val ink = if (dark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F)
     val secondaryInk = if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
 
     Box(

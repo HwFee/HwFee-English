@@ -79,6 +79,7 @@ public class MainActivity extends BridgeActivity {
     private void applyBarAppearance() {
         boolean dark = (getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        com.hwfee.english.glass.GlassState.updateDark(dark);
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
                 .setAppearanceLightStatusBars(!dark);
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
