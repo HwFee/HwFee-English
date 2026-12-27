@@ -870,6 +870,7 @@ main { flex: 1; position: relative; overflow: hidden; }
   transition: transform .28s var(--ease), opacity .22s ease;
 }
 .mini-player[hidden] { display: none; }
+.hwfee-native-chrome .mini-player { display: none; }
 /* The floating bar must not sit on top of the last rows of a scrolling page. */
 .app:has(.mini-player:not([hidden])) .set-wrap {
   padding-bottom: calc(var(--island-reserve, 92px) + env(safe-area-inset-bottom) + 70px);

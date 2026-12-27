@@ -96,6 +96,7 @@ function fallbackChrome() {
   // A bridge that applied a state but lost its reply must not leave duplicate bars.
   tabBarApi?.setState({ hidden: true }).catch(() => {});
   tabBarApi?.setReaderChrome?.({ visible: false })?.catch(() => {});
+  tabBarApi?.setMiniPlayer?.({ visible: false })?.catch?.(() => {});
 }
 
 function applyNativeMetrics(m) {
@@ -119,6 +120,11 @@ if (tabBarApi) {
   });
   tabBarApi.addListener('readerChromeAction', ({ action }) => {
     if (state.tab === 'read') readFrame.contentWindow?.hwfeeReaderChromeAction?.(action);
+  });
+  tabBarApi.addListener('miniPlayerAction', ({ action }) => {
+    if (action === 'open') $('miniOpen')?.click();
+    else if (action === 'toggle') togglePlayer();
+    else if (action === 'close') $('miniClose')?.click();
   });
 }
 
@@ -375,12 +381,23 @@ function togglePlayer() {
 let miniDismissed = false;
 let listenHeroScrolledPast = false;
 
+function pushMiniPlayer(payload) {
+  if (tabBarApi && !nativeChromeFailed && typeof tabBarApi.setMiniPlayer === 'function') {
+    tabBarApi.setMiniPlayer(payload)?.catch?.(() => {});
+  }
+}
+
 function updateMiniPlayer() {
   const bar = $('miniPlayer');
   const visible = Boolean(nowPlaying?.dir) && !miniDismissed && !app.classList.contains('is-immersive')
     && playerFrame.dataset.savedClip !== '1' && (state.tab !== 'listen' || listenHeroScrolledPast);
   bar.hidden = !visible;
-  if (!nowPlaying) return;
+  if (!nowPlaying) {
+    pushMiniPlayer({
+      visible: false, title: '精听', subtitle: '', playing: false, progress: 0, coverLetter: 'E', artwork: '',
+    });
+    return;
+  }
   $('miniTitle').textContent = nowPlaying.title || '精听';
   const stage = ['盲听', '精听', '对照', '再盲听'][nowPlaying.step];
   $('miniState').textContent = `第 ${nowPlaying.segment || 1} 段${stage ? ' · ' + stage : ''} · 点按返回播放器`;
@@ -394,6 +411,7 @@ function updateMiniPlayer() {
   toggle.setAttribute('aria-label', playing ? '暂停' : '播放');
   const duration = Number(nowPlaying.duration) || 0;
   const position = Number(nowPlaying.position) || 0;
+  const progress = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
   $('miniProgress').style.width = (duration > 0 ? Math.min(100, Math.max(0, position / duration * 100)) : 0) + '%';
   const cover = $('miniCover');
   const artwork = nowPlaying.artwork || '';
@@ -406,6 +424,15 @@ function updateMiniPlayer() {
       cover.append(image);
     } else cover.textContent = (nowPlaying.title || 'E').trim()[0] || 'E';
   }
+  pushMiniPlayer({
+    visible,
+    title: nowPlaying?.title || '精听',
+    subtitle: $('miniState').textContent || '',
+    playing: Boolean(nowPlaying) && playerFrame.dataset.review !== '1' && playerPlaying(),
+    progress,
+    coverLetter: (nowPlaying?.title || 'E').trim()[0] || 'E',
+    artwork: nowPlaying?.artwork || '',
+  });
 }
 
 $('miniOpen').addEventListener('click', () => {
