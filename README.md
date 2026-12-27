@@ -1,6 +1,6 @@
 # HwFee English
 
-整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.15` / `versionCode 16`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航为基于 `io.github.kyant0:backdrop` 实现的 Compose 液态玻璃标签栏。
+整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.16` / `versionCode 17`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航与浮层为基于 `io.github.neoruaa.glasmio:glasmio-ui` 实现的 Compose 液态玻璃组件（Android 12+ / `minSdk 31`）。
 
 ## 核心能力
 
@@ -14,7 +14,7 @@
   - 基于头词与变形词表的正文高亮（`today` / `wordbook` / `learned` / `unlearned`）、生词统计看板、点击查词卡片（美音音标、发音、释义折叠与增删生词本）、阅读状态追踪（`待读` / `在读` / `已读`）及手动**刷新高亮**。
   - 长按句子弹出锚定卡片：提供 **翻译** 与 **长难句分析**，路由为 **扇贝官方 SSE 优先、个人 OpenAI 兼容 API 兜底**（默认 DeepSeek）；共享 30 天本地持久化缓存与可选今日文章自动预加载，并在发散/重排中严格对齐原句。
 - **壳与设置（Shell & Settings）**
-  - 原生 Compose 液态玻璃底栏（`TabBar` / `GlassHost` / `LiquidBottomTabs`），支持跨标签悬浮迷你播放器与外观切换（`跟随系统` / `浅色` / `深色`）。
+  - 原生 Compose 液态玻璃浮层（`TabBarPlugin` / `GlassHost` / `GlassTabBar` / `GlassAction` / `GlassReaderChrome` / `GlassMiniPlayer` / `GlassToast`），支持跨标签悬浮迷你播放器、顶部提示岛、精读顶栏与外观切换（`跟随系统` / `浅色` / `深色`）。
   - 扇贝账号支持应用内 `LoginActivity` 登录取 Cookie 或手动粘贴 `Cookie` / cURL；Cookie 与个人 API Key 均加密保存在 Android Keystore（`Vault`，别名 `hwfee.vault.v1`），绝不回传给 WebView。
   - 设置页内含扇贝账户剩余额度独立刷新、DeepSeek 账户余额查询与本地 30 天调用/Token/缓存/预加载用量统计，以及 `PasswordDots.woff2` 等宽圆点密码掩码。
   - **应用内更新**：设置页「关于 · 应用更新」显示当前版本并自动/手动检查最新版（优先走自托管美国 VPS 镜像 `https://dav.hwfee.me:8443/hwfee-english/latest.json`，不可用时回退 GitHub Releases）；原生 `AppUpdatePlugin` 下载 APK（进度事件、可取消、大小与 SHA-256 校验）后经 FileProvider 交给系统安装器，Android 8+ 首次安装引导授权「安装未知应用」。
@@ -41,7 +41,7 @@ HwFee-English/
 │       │   ├── AudioPlugin.java, AudioBridge.java, NativeAudioEngine.java, PlaybackService.java, MediaArtwork.java, PcmSentence.java, SentenceClip.java, SentenceClock.java
 │       │   ├── ShanbayPlugin.java, ShanbayClient.java, ShanbaySseClient.java
 │       │   ├── LlmPlugin.java, LlmRepository.java, LlmClient.java, LlmCache.java, UsageStore.java, SourceAlign.java, SentenceService.java, SentenceCancellation.java, DeepSeekBalanceClient.java
-│       │   └── glass/         # Compose 液态玻璃底栏（TabBarPlugin、GlassHost、GlassTabBar、LiquidBottomTabs 等）
+│       │   └── glass/         # Compose 液态玻璃浮层（TabBarPlugin、GlassHost、GlassTabBar、GlassAction、GlassReaderChrome、GlassMiniPlayer、GlassToast 等）
 │       ├── debug/java/.../glass/GlassPreviews.kt
 │       ├── test/              # JUnit / Robolectric 本地单测
 │       └── androidTest/       # 设备端仪器化测试（NativeBridge*、SentenceClipDeviceTest）
@@ -66,7 +66,7 @@ HwFee-English/
 
 ## 快速开始
 
-环境依赖：**Node.js 20+**、**JDK 21**（`JAVA_HOME` 必须指向 JDK 21）以及 Android SDK **`platforms;android-37.0`**。
+环境依赖：**Node.js 20+**、**JDK 21**（`JAVA_HOME` 必须指向 JDK 21）以及 Android SDK **`platforms;android-37.1`**（`minSdk 31`）。
 
 ```powershell
 npm ci

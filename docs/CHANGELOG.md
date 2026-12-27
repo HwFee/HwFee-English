@@ -2,6 +2,14 @@
 
 版本演进、关键架构调整、安全加固与已记录的自动化/联调验证摘要。所有条目由早期评审与验收记录汇总而来。
 
+## v1.0.16（2026-12-27，`versionCode 17`）
+
+- **Glasmio 液态玻璃浮层全面升级**：原生玻璃引擎从 `io.github.kyant0:backdrop` 迁移至 `io.github.neoruaa.glasmio:glasmio-ui:0.1.7`（`minSdk 31` / `compileSdk 37.1`），移除 6 个旧底栏手势文件，同时完整保留原有 HTML 降级路径（`.tabs` / `.import` / `.chrome` / `.mini-player` / `.toast`）：
+  - **底栏与右上角动作**：迁移 `GlassTabBar`（选中态实心/常规线框 Phosphor 图标切换）与 `GlassAction`，并将精读页右上角刷新按钮替换为 Lucide `refresh-cw`（24×24、2dp 圆角描边）。
+  - **阅读器顶栏、悬浮迷你播放器与提示岛**：新增原生 `GlassReaderChrome`（返回 + `− / Aa / +` 字号胶囊）、跨标签 `GlassMiniPlayer`（本地 `/lessons/` 封面安全解码、播放/暂停/关闭与进度条）以及顶部 `GlassToast`（状态徽章、进度环与可点击撤销）。
+- **主题同步、布局修复与包体精简**：新增 `GlassState.isDark` 同步原生深浅色模式并补齐隐藏状态收敛计时；底部浮层容器显式锚定 `Alignment.BottomCenter` 防止底栏随迷你播放器显隐上跳遮挡，并将迷你播放器正文字体改回系统完整字体；排除 75 个未使用的 `assets/glasmio/sfcompose/*.sfc` 图标资源包（节省约 71 MB）。
+- **验证**：`npm run test:web` 293 项全部通过；Android 本地单测 214 项（211 通过、3 项 Windows 符号链接跳过、0 失败）；`npm run lint:android`（0 错误）、`npm run assets:check`、`npm run check:docs` 均通过；签名 Release APK 体积 `13,443,415` 字节（`0` 个 `.sfc` 条目，较精简前 `88,094,542` 字节缩减约 84.7%）。真机留待通过应用内更新（`1.0.15 → 1.0.16`）验收。
+
 ## v1.0.15（2026-12-16，`versionCode 16`）
 
 - **自托管美国 VPS 更新镜像与主备路由**：针对 GitHub API 限流，在自托管美国 VPS（`dav.hwfee.me:8443/hwfee-english/`，复用 Caddy Let's Encrypt HTTPS 静态服务与 ETag 条件同步定时器 `hwfee-english-sync.timer`）部署发布镜像。`AppUpdateClient.java` 默认优先查询自托管 `latest.json` 并按需回退 GitHub Releases，`AppUpdateSupport.java` 严格放行 `https://dav.hwfee.me:8443/hwfee-english/releases/…apk` 与本仓库 GitHub Releases 下载域名/路径；同步精简设置页更新卡片文案（`web/index.html`、`web/app-update.mjs`）。
