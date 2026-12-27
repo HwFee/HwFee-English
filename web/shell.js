@@ -81,11 +81,21 @@ function useNativeChrome(enabled) {
   placeGlider();
 }
 
+window.hwfeeSetReaderChrome = (opts) => {
+  if (!tabBarApi || nativeChromeFailed || typeof tabBarApi.setReaderChrome !== 'function') return;
+  tabBarApi.setReaderChrome({
+    visible: Boolean(opts?.visible),
+    canShrink: opts?.canShrink !== false,
+    canGrow: opts?.canGrow !== false,
+  })?.catch(() => {});
+};
+
 function fallbackChrome() {
   nativeChromeFailed = true;
   useNativeChrome(false);
   // A bridge that applied a state but lost its reply must not leave duplicate bars.
   tabBarApi?.setState({ hidden: true }).catch(() => {});
+  tabBarApi?.setReaderChrome?.({ visible: false })?.catch(() => {});
 }
 
 function applyNativeMetrics(m) {
@@ -106,6 +116,9 @@ if (tabBarApi) {
   tabBarApi.addListener('actionPressed', ({ action }) => {
     if (action === 'import' && state.tab === 'listen') importLessons();
     if (action === 'refresh' && state.tab === 'read') readFrame.contentWindow?.hwfeeRefreshRead?.();
+  });
+  tabBarApi.addListener('readerChromeAction', ({ action }) => {
+    if (state.tab === 'read') readFrame.contentWindow?.hwfeeReaderChromeAction?.(action);
   });
 }
 
@@ -189,6 +202,12 @@ function showTab(name) {
   importBtn.hidden = name !== 'listen';
   if (name === 'settings') refreshSettings();
   if (name === 'read') void readFrame.contentWindow?.hwfeePrepareDaily?.();
+
+  if (name !== 'read') {
+    window.hwfeeSetReaderChrome({ visible: false });
+  } else if (readerPageOpen) {
+    readFrame.contentWindow?.hwfeeSyncReaderChrome?.();
+  }
 
   placeGlider();
   updateImmersive();

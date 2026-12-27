@@ -17,6 +17,9 @@ object GlassState {
     @Volatile var hostInstalled = false
     val importBusy = mutableStateOf(false)
     val refreshBusy = mutableStateOf(false)
+    val readerChromeVisible = mutableStateOf(false)
+    val readerCanShrink = mutableStateOf(true)
+    val readerCanGrow = mutableStateOf(true)
     private var settledHidden: Boolean? = false
     private val waiting = mutableListOf<PluginCall>()
     var plugin: TabBarPlugin? = null
@@ -38,6 +41,9 @@ object GlassState {
         selected.intValue = 0
         importBusy.value = false
         refreshBusy.value = false
+        readerChromeVisible.value = false
+        readerCanShrink.value = true
+        readerCanGrow.value = true
     }
 
     fun detach(owner: TabBarPlugin) {
@@ -48,6 +54,9 @@ object GlassState {
         hostInstalled = false
         navInsetPx.floatValue = 0f
         settledHidden = null
+        readerChromeVisible.value = false
+        readerCanShrink.value = true
+        readerCanGrow.value = true
     }
 
     private fun finishWaiting(settled: Boolean) {
@@ -123,6 +132,25 @@ class TabBarPlugin : Plugin() {
             val hidden = call.getBoolean("hidden")
             if (hidden == null) call.resolve()
             else GlassState.setHidden(hidden, call)
+        }
+    }
+
+    fun onReaderChromeAction(action: String) {
+        if (!GlassState.readerChromeVisible.value) return
+        notifyListeners("readerChromeAction", JSObject().put("action", action))
+    }
+
+    @PluginMethod
+    fun setReaderChrome(call: PluginCall) {
+        activity.runOnUiThread {
+            if (destroyed || GlassState.plugin !== this) {
+                call.reject("底栏已关闭")
+                return@runOnUiThread
+            }
+            call.getBoolean("visible")?.let { GlassState.readerChromeVisible.value = it }
+            call.getBoolean("canShrink")?.let { GlassState.readerCanShrink.value = it }
+            call.getBoolean("canGrow")?.let { GlassState.readerCanGrow.value = it }
+            call.resolve()
         }
     }
 
