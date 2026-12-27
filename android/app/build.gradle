@@ -69,8 +69,7 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
-    // Liquid glass tab bar — same library Coolapk ships (Apache-2.0).
-    implementation 'io.github.kyant0:backdrop:2.0.1'
+    // Kyant shapes — shared by Glasmio surfaces and material geometry.
     implementation 'io.github.kyant0:shapes:1.2.1'
     // Glasmio 0.1.7 — exact Compose Liquid Glass engine underlying LiquidDroid.
     implementation 'io.github.neoruaa.glasmio:glasmio-ui:0.1.7'
