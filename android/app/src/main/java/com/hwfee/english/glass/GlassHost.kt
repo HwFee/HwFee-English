@@ -80,6 +80,7 @@ object GlassHost {
                             Box(Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()) {
                                 GlassAction(collapse)
                                 // SLOT: READER_CHROME
+                                GlassReaderChrome()
                             }
                         }
                     )

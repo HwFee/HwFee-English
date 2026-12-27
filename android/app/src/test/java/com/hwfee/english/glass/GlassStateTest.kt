@@ -50,4 +50,29 @@ class GlassStateTest {
         GlassState.chromeSettled(true)
         assertEquals(true, pending.result?.getBoolean("settled"))
     }
+
+    @Test fun readerChromeFlagsResetOnAttachAndDetach() {
+        val owner = TabBarPlugin()
+        GlassState.attach(owner)
+        GlassState.readerChromeVisible.value = true
+        GlassState.readerCanShrink.value = false
+        GlassState.readerCanGrow.value = false
+
+        // A stale Activity's detach must leave the live plugin's reader chrome alone.
+        GlassState.detach(TabBarPlugin())
+        assertTrue(GlassState.readerChromeVisible.value)
+
+        GlassState.attach(owner)
+        assertFalse(GlassState.readerChromeVisible.value)
+        assertTrue(GlassState.readerCanShrink.value)
+        assertTrue(GlassState.readerCanGrow.value)
+
+        GlassState.readerChromeVisible.value = true
+        GlassState.readerCanShrink.value = false
+        GlassState.readerCanGrow.value = false
+        GlassState.detach(owner)
+        assertFalse(GlassState.readerChromeVisible.value)
+        assertTrue(GlassState.readerCanShrink.value)
+        assertTrue(GlassState.readerCanGrow.value)
+    }
 }

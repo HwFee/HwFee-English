@@ -57,6 +57,14 @@ function localDate() {
 
 // ---------------------------------------------------------------------- views
 
+function syncReaderChrome(visible) {
+  window.top?.hwfeeSetReaderChrome?.({
+    visible: Boolean(visible),
+    canShrink: fontSize > 16,
+    canGrow: fontSize < 28,
+  });
+}
+
 function showView(name) {
   const reader = name === 'reader';
   if (!reader) flushProgress();
@@ -74,8 +82,16 @@ function showView(name) {
     current = null;
     renderHome();
   }
+  syncReaderChrome(reader);
   updateProgress();
 }
+
+window.hwfeeSyncReaderChrome = () => syncReaderChrome(!$('readerView').hidden);
+window.hwfeeReaderChromeAction = (action) => {
+  if (action === 'back') $('backBtn')?.click();
+  else if (action === 'smaller') size(-1);
+  else if (action === 'larger') size(1);
+};
 
 // ----------------------------------------------------------------- home render
 
@@ -460,6 +476,7 @@ function size(delta) {
   document.documentElement.style.setProperty('--reading', fontSize + 'px');
   try { localStorage.setItem(SIZE_KEY, String(fontSize)); } catch {}
   closePopover();
+  if (!$('readerView').hidden) syncReaderChrome(true);
   updateProgress();
 }
 $('smaller').onclick = () => size(-1);
