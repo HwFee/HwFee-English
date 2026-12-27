@@ -83,12 +83,14 @@ object GlassHost {
                         },
                         overlayContent = {
                             Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
+                                GlassMiniPlayer(collapse)
                                 GlassTabBar(collapse)
                             }
                             Box(Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()) {
                                 GlassAction(collapse)
                                 // SLOT: READER_CHROME
                                 GlassReaderChrome()
+                                GlassToast()
                             }
                         }
                     )

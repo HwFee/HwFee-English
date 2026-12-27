@@ -45,6 +45,8 @@ object GlassState {
         readerChromeVisible.value = false
         readerCanShrink.value = true
         readerCanGrow.value = true
+        GlassMiniPlayerState.reset()
+        GlassToastState.reset()
     }
 
     fun detach(owner: TabBarPlugin) {
@@ -58,6 +60,8 @@ object GlassState {
         readerChromeVisible.value = false
         readerCanShrink.value = true
         readerCanGrow.value = true
+        GlassMiniPlayerState.reset()
+        GlassToastState.reset()
     }
 
     private fun finishWaiting(settled: Boolean) {
@@ -156,6 +160,73 @@ class TabBarPlugin : Plugin() {
             call.getBoolean("visible")?.let { GlassState.readerChromeVisible.value = it }
             call.getBoolean("canShrink")?.let { GlassState.readerCanShrink.value = it }
             call.getBoolean("canGrow")?.let { GlassState.readerCanGrow.value = it }
+            call.resolve()
+        }
+    }
+
+    fun onMiniPlayerAction(action: String) {
+        if (!GlassMiniPlayerState.state.value.visible) return
+        notifyListeners("miniPlayerAction", JSObject().put("action", action))
+    }
+
+    @PluginMethod
+    fun setMiniPlayer(call: PluginCall) {
+        activity.runOnUiThread {
+            if (destroyed || GlassState.plugin !== this) {
+                call.reject("底栏已关闭")
+                return@runOnUiThread
+            }
+            val visible = call.getBoolean("visible") ?: false
+            if (!visible) {
+                GlassMiniPlayerState.reset()
+                call.resolve()
+                return@runOnUiThread
+            }
+            val progress = (call.getDouble("progress") ?: 0.0).toFloat().coerceIn(0f, 1f)
+            val title = call.getString("title") ?: ""
+            val subtitle = call.getString("subtitle") ?: ""
+            val playing = call.getBoolean("playing") ?: false
+            val coverLetter = call.getString("coverLetter") ?: "E"
+            val artworkPath = call.getString("artwork") ?: call.getString("artworkPath") ?: ""
+            GlassMiniPlayerState.state.value = MiniPlayerSnapshot(
+                visible = true,
+                title = title,
+                subtitle = subtitle,
+                playing = playing,
+                progress = progress,
+                coverLetter = coverLetter,
+                artworkPath = artworkPath,
+            )
+            call.resolve()
+        }
+    }
+
+    fun onToastAction(action: String) {
+        if (!GlassToastState.state.value.visible) return
+        notifyListeners("toastAction", JSObject().put("action", action))
+    }
+
+    @PluginMethod
+    fun setToast(call: PluginCall) {
+        activity.runOnUiThread {
+            if (destroyed || GlassState.plugin !== this) {
+                call.reject("底栏已关闭")
+                return@runOnUiThread
+            }
+            val visible = call.getBoolean("visible") ?: false
+            if (!visible) {
+                GlassToastState.state.value = GlassToastState.state.value.copy(visible = false, hasUndo = false)
+                call.resolve()
+                return@runOnUiThread
+            }
+            GlassToastState.state.value = ToastSnapshot(
+                visible = true,
+                message = call.getString("message") ?: "",
+                detail = call.getString("detail") ?: "",
+                kind = call.getString("kind") ?: "info",
+                hasUndo = call.getBoolean("hasUndo") ?: false,
+                seq = call.getInt("seq") ?: (GlassToastState.state.value.seq + 1),
+            )
             call.resolve()
         }
     }

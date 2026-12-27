@@ -82,4 +82,18 @@ class GlassStateTest {
         GlassState.updateDark(false)
         assertFalse(GlassState.isDark.value)
     }
+
+    @Test fun miniPlayerAndToastResetOnAttachAndDetach() {
+        val owner = TabBarPlugin()
+        GlassState.attach(owner)
+        GlassMiniPlayerState.state.value = MiniPlayerSnapshot(visible = true, title = "Lesson")
+        GlassToastState.state.value = ToastSnapshot(visible = true, message = "Saved")
+        // Stale detach must not reset live plugin state.
+        GlassState.detach(TabBarPlugin())
+        assertTrue(GlassMiniPlayerState.state.value.visible)
+        assertTrue(GlassToastState.state.value.visible)
+        GlassState.detach(owner)
+        assertFalse(GlassMiniPlayerState.state.value.visible)
+        assertFalse(GlassToastState.state.value.visible)
+    }
 }
