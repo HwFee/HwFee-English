@@ -23,8 +23,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 
-private val importIcon = phosphor("M216,144v64H40V144H24v64a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V144ZM136,140.69V24H120V140.69L77.66,98.34,66.34,109.66,128,171.31l61.66-61.65L178.34,98.34Z")
-private val refreshIcon = phosphor("M224,48v56H168V88h28.66A80,80,0,1,0,208,144h16A96,96,0,1,1,208,64.5V48Z")
+private val importIcon = phosphor("M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z")
+private val refreshIcon = phosphor("M240,56v48a8,8,0,0,1-8,8H184a8,8,0,0,1,0-16H211.4L184.81,71.64l-.25-.24a80,80,0,1,0-1.67,114.78,8,8,0,0,1,11,11.63A95.44,95.44,0,0,1,128,224h-1.32A96,96,0,1,1,195.75,60L224,85.8V56a8,8,0,1,1,16,0Z")
 
 /** Native actions share the tab bar's clock, including interrupted transitions. */
 @Composable
@@ -34,7 +34,9 @@ fun GlassAction(collapse: Float) {
     val refresh = tab == 1
     val busy = if (refresh) GlassState.refreshBusy.value else GlassState.importBusy.value
     val dark = GlassState.isDark.value
-    val color = if (busy) Color(0xFF0071E3) else if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
+    val color = if (busy) {
+        if (dark) Color(0xFF2997FF) else Color(0xFF0071E3)
+    } else if (dark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F)
     val label = if (refresh) "刷新今天的一篇" else "导入课程"
     val rotation = if (busy && refresh) {
         val transition = rememberInfiniteTransition(label = "refresh")
@@ -62,7 +64,7 @@ fun GlassAction(collapse: Float) {
             ) {
                 Image(if (refresh) refreshIcon else importIcon,
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation },
+                    modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = rotation },
                     colorFilter = ColorFilter.tint(color))
             }
         }
