@@ -82,7 +82,10 @@ object GlassHost {
                             )
                         },
                         overlayContent = {
-                            Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+                                contentAlignment = Alignment.BottomCenter,
+                            ) {
                                 GlassMiniPlayer(collapse)
                                 GlassTabBar(collapse)
                             }

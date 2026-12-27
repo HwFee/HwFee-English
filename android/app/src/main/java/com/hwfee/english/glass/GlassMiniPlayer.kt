@@ -45,13 +45,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.hwfee.english.R
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
@@ -118,7 +115,6 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
     val primaryInk = if (dark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F)
     val secondaryInk = if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
     val accent = if (dark) Color(0xFF2997FF) else Color(0xFF0071E3)
-    val fontFamily = FontFamily(Font(R.font.noto_sans_sc_tabs, weight = FontWeight.SemiBold))
 
     val artwork by produceState<ImageBitmap?>(null, snap.artworkPath) {
         value = if (snap.artworkPath.isBlank()) null else withContext(Dispatchers.IO) {
@@ -167,7 +163,7 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
                                 BasicText(
                                     text = snap.coverLetter.ifBlank { "E" }.take(1),
                                     style = TextStyle(color = Color.White, fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold, fontFamily = fontFamily))
+                                        fontWeight = FontWeight.Bold))
                             }
                         }
                         Column(
@@ -177,13 +173,13 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
                                 text = snap.title.ifBlank { "精听" },
                                 modifier = Modifier.fillMaxWidth(),
                                 style = TextStyle(color = primaryInk, fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold, fontFamily = fontFamily),
+                                    fontWeight = FontWeight.SemiBold),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                             BasicText(
                                 text = snap.subtitle,
                                 modifier = Modifier.fillMaxWidth(),
-                                style = TextStyle(color = secondaryInk, fontSize = 11.sp, fontFamily = fontFamily),
+                                style = TextStyle(color = secondaryInk, fontSize = 11.sp),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }
