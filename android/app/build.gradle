@@ -13,7 +13,11 @@ def hasKeystore = keystorePropsFile.exists() && keystoreProps['storeFile']
 
 android {
     namespace "com.hwfee.english"
-    compileSdk rootProject.ext.compileSdkVersion
+    compileSdk {
+        version = release(rootProject.ext.compileSdkVersion as Integer) {
+            minorApiLevel = 1
+        }
+    }
     buildFeatures { compose true }
     // Opt in to exercising the actual R8-optimized APK with instrumentation.
     testBuildType = project.findProperty('hwfeeTestBuildType') ?: 'debug'
@@ -68,6 +72,8 @@ dependencies {
     // Liquid glass tab bar — same library Coolapk ships (Apache-2.0).
     implementation 'io.github.kyant0:backdrop:2.0.1'
     implementation 'io.github.kyant0:shapes:1.2.1'
+    // Glasmio 0.1.7 — exact Compose Liquid Glass engine underlying LiquidDroid.
+    implementation 'io.github.neoruaa.glasmio:glasmio-ui:0.1.7'
     implementation 'org.jetbrains.compose.foundation:foundation-android:1.12.0'
     implementation 'org.jetbrains.compose.ui:ui-android:1.12.0'
     implementation 'org.jetbrains.compose.runtime:runtime-android:1.12.0'
