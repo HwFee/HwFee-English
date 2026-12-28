@@ -25,9 +25,12 @@ function fixture({ hang = false, llm } = {}) {
   w.createUpdateController = () => ({ open: async () => {} });
   w.getUsage = args => llm.getUsage(args); w.getDeepSeekBalance = args => llm.getDeepSeekBalance(args);
   w.getShanbayQuota = args => llm.getShanbayQuota(args);
+  let readyCalls = 0;
+  w.requestAnimationFrame = fn => { fn(); return 0; };
   w.fetch = async () => ({ ok: true, status: 200, text: async () => '<script id="data">' + JSON.stringify({ sentences: [savedItem] }) + '</script>' });
   w.Capacitor = { Plugins: { Llm: llm, TabBar: {
     getMetrics: async () => ({ available: true, reserve: 100, navInset: 20 }),
+    markReady: async () => { readyCalls++; },
     addListener: async (name, listener) => { listeners.set(name, listener); return { remove() { listeners.delete(name); } }; },
     setState: state => {
       states.push(state);
@@ -42,7 +45,7 @@ function fixture({ hang = false, llm } = {}) {
   library.contentDocument.close();
   Object.defineProperty(library.contentDocument, 'readyState', { configurable: true, get: () => 'interactive' });
   w.eval(savedState); w.eval(script);
-  return { dom, w, doc, library, states, listeners,
+  return { dom, w, doc, library, states, listeners, readyCalls: () => readyCalls,
     open() { library.contentDocument.getElementById('lesson').click(); },
     ready() {
       const player = doc.getElementById('playerFrame');
@@ -529,5 +532,72 @@ test('V3 model selection closes its disclosure and manual selection reveals the 
     head.click(); list.querySelector('.model-row:not(.is-manual)').click();
     assert.equal(list.hidden, true);
     assert.equal(f.doc.getElementById('llmManualField').hidden, true);
+  } finally { f.dom.window.close(); }
+});
+
+test('boot calls TabBar.markReady once active pane, metrics, and appearance settle', async () => {
+  const f = fixture();
+  try {
+    await settle();
+    assert.equal(f.readyCalls(), 1);
+    f.w.hwfeeListenReady(f.library.contentWindow);
+    await settle();
+    assert.equal(f.readyCalls(), 1, 'markReady fires only once per cold start');
+  } finally { f.dom.window.close(); }
+});
+
+test('read boot waits for hwfeeReadReady before calling TabBar.markReady', async () => {
+  const dom = new JSDOM(html, { url: 'https://localhost/index.html', runScripts: 'outside-only', pretendToBeVisual: true });
+  const w = dom.window, doc = w.document;
+  let readyCalls = 0;
+  w.localStorage.setItem('hwfee:lastTab', 'read');
+  w.hydrateIcons = () => {}; w.setIcon = () => {}; w.icon = () => doc.createElement('span');
+  w.createUpdateController = () => ({ open: async () => {} });
+  w.requestAnimationFrame = fn => { fn(); return 0; };
+  w.Capacitor = { Plugins: { TabBar: {
+    getMetrics: async () => ({ available: true, reserve: 100, navInset: 20 }),
+    getAppearance: async () => ({ mode: 'system', dark: false }),
+    markReady: async () => { readyCalls++; },
+    addListener: async () => ({ remove() {} }),
+    setState: async () => ({ settled: true }),
+  } } };
+  const readFrame = doc.getElementById('readFrame');
+  Object.defineProperty(readFrame.contentDocument, 'readyState', { configurable: true, get: () => 'loading' });
+  try {
+    w.eval(savedState); w.eval(script);
+    await settle();
+    assert.equal(readyCalls, 0);
+    w.hwfeeReadReady(readFrame.contentWindow);
+    await settle();
+    assert.equal(readyCalls, 1);
+  } finally { dom.window.close(); }
+});
+
+test('Shanbay login, cookie save, and disconnect clear reader session caches', async () => {
+  const f = fixture();
+  try {
+    await settle();
+    const keys = ['hwfee:vocab', 'hwfee:reader:last-successful', 'hwfee:reader:session-scope'];
+    const seed = () => keys.forEach(k => f.w.localStorage.setItem(k, 'stale'));
+    f.w.confirm = () => true;
+    f.w.Capacitor.Plugins.Shanbay = {
+      login: async () => ({ connected: true }),
+      setCookie: async () => ({ saved: true }),
+      clearCookie: async () => ({}),
+      hasCookie: async () => ({ has: true }),
+    };
+
+    seed();
+    f.doc.getElementById('shanbayLogin').click(); await settle();
+    keys.forEach(k => assert.equal(f.w.localStorage.getItem(k), null, 'login clears ' + k));
+
+    seed();
+    f.doc.getElementById('cookieInput').value = 'auth_token=abc';
+    f.doc.getElementById('cookieSave').click(); await settle();
+    keys.forEach(k => assert.equal(f.w.localStorage.getItem(k), null, 'cookieSave clears ' + k));
+
+    seed();
+    f.doc.getElementById('shanbayClear').click(); await settle();
+    keys.forEach(k => assert.equal(f.w.localStorage.getItem(k), null, 'clearCookie clears ' + k));
   } finally { f.dom.window.close(); }
 });

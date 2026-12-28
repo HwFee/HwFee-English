@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.content.ContentResolver;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 
 import com.getcapacitor.BridgeActivity;
 import com.hwfee.english.glass.GlassHost;
@@ -20,6 +21,7 @@ public class MainActivity extends BridgeActivity {
 
     /** A zip handed over by another app, waiting for the web layer to pick it up. */
     private static final AtomicReference<Uri> pendingShare = new AtomicReference<>();
+    private static final long SPLASH_HOLD_MAX_MS = 1200L;
 
     public static Uri takePendingShare() {
         return pendingShare.getAndSet(null);
@@ -28,7 +30,12 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         Appearance.apply(this);
-        SplashScreen.installSplashScreen(this);
+        SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
+        final long launchUptimeMs = SystemClock.uptimeMillis();
+        com.hwfee.english.glass.GlassState.INSTANCE.setFirstPaintReady(false);
+        splashScreen.setKeepOnScreenCondition(() ->
+                !com.hwfee.english.glass.GlassState.INSTANCE.getFirstPaintReady()
+                        && (SystemClock.uptimeMillis() - launchUptimeMs) < SPLASH_HOLD_MAX_MS);
         registerPlugin(LessonsPlugin.class);
         registerPlugin(ShanbayPlugin.class);
         registerPlugin(LlmPlugin.class);
@@ -43,7 +50,11 @@ public class MainActivity extends BridgeActivity {
         bridge.getWebView().getSettings().setAllowFileAccess(false);
         bridge.getWebView().getSettings().setAllowContentAccess(false);
 
+        com.hwfee.english.glass.GlassState.INSTANCE.getSelected().setIntValue(
+                com.hwfee.english.glass.GlassState.restoreTabIndex(this));
         GlassHost.installGlassHost(this, bridge.getWebView());
+        bridge.getWebView().postDelayed(
+                com.hwfee.english.glass.GlassState::markFirstPaintReady, SPLASH_HOLD_MAX_MS);
 
         // Let the web layer handle back first; otherwise background the task so
         // audio keeps playing instead of finishing the activity.

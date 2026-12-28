@@ -1,5 +1,6 @@
 package com.hwfee.english.glass
 
+import android.content.Context
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -15,6 +16,7 @@ object GlassState {
     val selected = mutableIntStateOf(0)
     val hidden = mutableStateOf(false)
     @Volatile var hostInstalled = false
+    @Volatile var firstPaintReady = false
     val importBusy = mutableStateOf(false)
     val refreshBusy = mutableStateOf(false)
     val readerChromeVisible = mutableStateOf(false)
@@ -29,6 +31,30 @@ object GlassState {
 
     val tabs = arrayOf("listen", "read", "settings")
 
+    private const val SHELL_PREFS = "hwfee-shell"
+    private const val LAST_TAB_KEY = "lastTab"
+
+    @JvmStatic
+    fun persistTab(context: Context, tab: String) {
+        if (tab != "listen" && tab != "read") return
+        context.getSharedPreferences(SHELL_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(LAST_TAB_KEY, tab)
+            .apply()
+    }
+
+    @JvmStatic
+    fun restoreTabIndex(context: Context): Int {
+        val saved = context.getSharedPreferences(SHELL_PREFS, Context.MODE_PRIVATE)
+            .getString(LAST_TAB_KEY, "listen")
+        return if (saved == "read") 1 else 0
+    }
+
+    @JvmStatic
+    fun markFirstPaintReady() {
+        firstPaintReady = true
+    }
+
     fun onTab(index: Int) {
         if (hidden.value) return
         plugin?.onUserTab(index)
@@ -39,6 +65,7 @@ object GlassState {
         plugin = owner
         hidden.value = false
         settledHidden = false
+        firstPaintReady = false
         selected.intValue = 0
         importBusy.value = false
         refreshBusy.value = false
@@ -55,6 +82,7 @@ object GlassState {
         finishWaiting(false)
         plugin = null
         hostInstalled = false
+        firstPaintReady = false
         navInsetPx.floatValue = 0f
         settledHidden = null
         readerChromeVisible.value = false
@@ -105,7 +133,10 @@ class TabBarPlugin : Plugin() {
 
     override fun load() {
         activity.runOnUiThread {
-            if (!destroyed) GlassState.attach(this)
+            if (!destroyed) {
+                GlassState.attach(this)
+                GlassState.selected.intValue = GlassState.restoreTabIndex(context)
+            }
         }
     }
 
@@ -125,7 +156,15 @@ class TabBarPlugin : Plugin() {
     /** User tapped or dragged to a tab inside the Compose bar. */
     fun onUserTab(index: Int) {
         GlassState.selected.intValue = index
-        notifyListeners("tabSelected", JSObject().put("tab", GlassState.tabs[index]))
+        val tab = GlassState.tabs[index]
+        GlassState.persistTab(context, tab)
+        notifyListeners("tabSelected", JSObject().put("tab", tab))
+    }
+
+    @PluginMethod
+    fun markReady(call: PluginCall) {
+        GlassState.markFirstPaintReady()
+        call.resolve()
     }
 
     @PluginMethod
@@ -136,7 +175,10 @@ class TabBarPlugin : Plugin() {
                 return@runOnUiThread
             }
             val tab = call.getString("tab")
-            if (tab != null) GlassState.selected.intValue = GlassState.tabs.indexOf(tab).coerceAtLeast(0)
+            if (tab != null) {
+                GlassState.selected.intValue = GlassState.tabs.indexOf(tab).coerceAtLeast(0)
+                GlassState.persistTab(context, tab)
+            }
             call.getBoolean("importBusy")?.let { GlassState.importBusy.value = it }
             call.getBoolean("refreshBusy")?.let { GlassState.refreshBusy.value = it }
             val hidden = call.getBoolean("hidden")

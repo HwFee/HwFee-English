@@ -47,6 +47,8 @@ public class LessonStore {
     private static LessonStore instance;
 
     private final File root;
+    private String cachedLibraryFingerprint;
+    private String cachedLibraryJson;
 
     private LessonStore(Context context) {
         root = new File(context.getFilesDir(), "lessons");
@@ -71,40 +73,62 @@ public class LessonStore {
         return root;
     }
 
+    private void invalidateLibraryCache() {
+        cachedLibraryFingerprint = null;
+        cachedLibraryJson = null;
+    }
+
     /** Payload consumed by the cherina-pod index page, in exactly its own shape. */
     public synchronized JSONObject libraryData() {
-        JSONArray lessons = new JSONArray();
         File[] entries = root.listFiles();
         List<File> ordered = new ArrayList<>();
         if (entries != null) ordered.addAll(Arrays.asList(entries));
         Collections.sort(ordered, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        StringBuilder fp = new StringBuilder(ordered.size() * 32);
+        for (File dir : ordered) {
+            File meta = new File(dir, "meta.json");
+            if (!meta.isFile()) continue;
+            fp.append(dir.getName()).append(':').append(meta.lastModified()).append(':').append(meta.length()).append(';');
+        }
+        String fingerprint = fp.toString();
+        if (fingerprint.equals(cachedLibraryFingerprint) && cachedLibraryJson != null) {
+            try {
+                return new JSONObject(cachedLibraryJson);
+            } catch (Exception ignored) {
+                invalidateLibraryCache();
+            }
+        }
+        List<String> dirNames = new ArrayList<>(ordered.size());
+        List<JSONObject> parsed = new ArrayList<>(ordered.size());
         Set<String> superseded = new HashSet<>();
         for (File dir : ordered) {
-            try {
-                JSONObject meta = new JSONObject(readText(new File(dir, "meta.json"), 1 << 20));
-                JSONArray aliases = meta.optJSONArray("legacyIds");
-                if (aliases != null) for (int i = 0; i < aliases.length(); i++) superseded.add(aliases.getString(i));
-            } catch (Exception ignored) { }
-        }
-        for (File dir : ordered) {
-            if (superseded.contains(dir.getName())) continue;
             File meta = new File(dir, "meta.json");
             if (!meta.isFile()) continue;
             try {
                 JSONObject lesson = new JSONObject(readText(meta, 1 << 20));
-                String image = lesson.optString("image", "");
-                if (!image.isEmpty()) {
-                    // A ZIP owns its images beside player.html; library.html lives elsewhere.
-                    try {
-                        lesson.put("image", new java.net.URI("/lessons/" + dir.getName() + "/").resolve(image).toString());
-                    } catch (IllegalArgumentException ignored) {
-                        // A bad optional cover must never remove the lesson from the library.
-                    }
-                }
-                lessons.put(lesson);
+                JSONArray aliases = lesson.optJSONArray("legacyIds");
+                if (aliases != null) for (int i = 0; i < aliases.length(); i++) superseded.add(aliases.getString(i));
+                dirNames.add(dir.getName());
+                parsed.add(lesson);
             } catch (Exception ignored) {
                 // a half-written import must not take the whole library down
             }
+        }
+        JSONArray lessons = new JSONArray();
+        for (int i = 0; i < parsed.size(); i++) {
+            String dirName = dirNames.get(i);
+            if (superseded.contains(dirName)) continue;
+            JSONObject lesson = parsed.get(i);
+            String image = lesson.optString("image", "");
+            if (!image.isEmpty()) {
+                // A ZIP owns its images beside player.html; library.html lives elsewhere.
+                try {
+                    lesson.put("image", new java.net.URI("/lessons/" + dirName + "/").resolve(image).toString());
+                } catch (Exception ignored) {
+                    // A bad optional cover must never remove the lesson from the library.
+                }
+            }
+            lessons.put(lesson);
         }
         JSONObject data = new JSONObject();
         try {
@@ -112,6 +136,8 @@ public class LessonStore {
             data.put("lessons", lessons);
         } catch (Exception ignored) {
         }
+        cachedLibraryFingerprint = fingerprint;
+        cachedLibraryJson = data.toString();
         return data;
     }
 
@@ -141,6 +167,7 @@ public class LessonStore {
                 throw new IOException("压缩包内没有找到可用课程");
             }
         } finally {
+            invalidateLibraryCache();
             deleteTree(staging);
         }
         return report;
@@ -149,7 +176,9 @@ public class LessonStore {
     public synchronized boolean remove(String id) {
         File lesson = LessonPath.directLessonDirectory(root, id);
         if (lesson == null || !lesson.isDirectory()) return false;
-        return LessonPath.deleteLessonTree(lesson);
+        boolean removed = LessonPath.deleteLessonTree(lesson);
+        if (removed) invalidateLibraryCache();
+        return removed;
     }
 
     // ---------------------------------------------------------------- unzip

@@ -7,6 +7,23 @@
 <meta name="theme-color" content="#F5F5F7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<link rel="preload" href="../fonts/NotoSansSC.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+(function () {
+  try {
+    var topRoot = window.top && window.top.document && window.top.document.documentElement;
+    if (!topRoot) return;
+    var root = document.documentElement;
+    if (topRoot.classList.contains('hwfee-native-chrome')) root.classList.add('hwfee-native-chrome');
+    var scheme = topRoot.style.colorScheme;
+    if (scheme) root.style.colorScheme = scheme;
+    ['--island-reserve', '--hwfee-nav-inset'].forEach(function (name) {
+      var val = topRoot.style.getPropertyValue(name);
+      if (val) root.style.setProperty(name, val);
+    });
+  } catch (e) {}
+})();
+</script>
 <title>词间 · 每日精读</title>
 <meta name="description" content="今天的一篇短文。没有题目，也不用打卡，读慢一点就好。">
 <link rel="stylesheet" href="./style.css">
@@ -34,7 +51,10 @@
     <svg data-icon="arrow-clockwise" width="20" height="20"></svg>
   </button>
   <div class="wrap">
-    <div class="date" id="homeDate"></div>
+    <div class="date-row">
+      <div class="date" id="homeDate"></div>
+      <span class="sync-pill" id="syncPill" hidden><i aria-hidden="true"></i>同步中</span>
+    </div>
     <h1>我的精读</h1>
     <div class="stats" id="stats"></div>
     <div id="heroSlot"></div>

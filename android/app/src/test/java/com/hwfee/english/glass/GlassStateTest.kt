@@ -96,4 +96,27 @@ class GlassStateTest {
         assertFalse(GlassMiniPlayerState.state.value.visible)
         assertFalse(GlassToastState.state.value.visible)
     }
+
+    @Test fun firstPaintReadyResetsOnAttachAndDetachAndTabPersistsOnlyListenOrRead() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("hwfee-shell", android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        assertEquals(0, GlassState.restoreTabIndex(context))
+        GlassState.persistTab(context, "read")
+        assertEquals(1, GlassState.restoreTabIndex(context))
+        GlassState.persistTab(context, "settings")
+        assertEquals(1, GlassState.restoreTabIndex(context))
+        GlassState.persistTab(context, "listen")
+        assertEquals(0, GlassState.restoreTabIndex(context))
+
+        val owner = TabBarPlugin()
+        GlassState.attach(owner)
+        assertFalse(GlassState.firstPaintReady)
+        GlassState.markFirstPaintReady()
+        assertTrue(GlassState.firstPaintReady)
+        GlassState.detach(TabBarPlugin())
+        assertTrue(GlassState.firstPaintReady)
+        GlassState.detach(owner)
+        assertFalse(GlassState.firstPaintReady)
+    }
 }

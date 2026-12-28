@@ -83,6 +83,9 @@ main { flex: 1; position: relative; overflow: hidden; }
    tabs does not re-lay-out and re-raster a whole page (that repaint showed as a flash). */
 .pane { position: absolute; inset: 0; visibility: hidden; }
 .pane.is-active { visibility: visible; }
+html[data-boot-tab="read"] .pane[data-pane="listen"] { visibility: hidden; }
+html[data-boot-tab="read"] .pane[data-pane="read"] { visibility: visible; }
+html.hwfee-native-chrome .tabs { display: none; }
 
 .pane-settings { overflow-y: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
 .pane-settings::-webkit-scrollbar { display: none; }

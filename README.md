@@ -1,6 +1,6 @@
 # HwFee English
 
-整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.16` / `versionCode 17`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航与浮层为基于 `io.github.neoruaa.glasmio:glasmio-ui` 实现的 Compose 液态玻璃组件（Android 12+ / `minSdk 31`）。
+整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.17` / `versionCode 18`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航与浮层为基于 `io.github.neoruaa.glasmio:glasmio-ui` 实现的 Compose 液态玻璃组件（Android 12+ / `minSdk 31`）。
 
 ## 核心能力
 

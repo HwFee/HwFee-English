@@ -7,11 +7,12 @@ const html = await readFile(new URL('../web/read/index.html', import.meta.url), 
 const script = (await readFile(new URL('../web/read/app.js', import.meta.url), 'utf8')).replace(/^import .+;\r?$/gm, '');
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 
-function fixture({ sessionFails = false, saved = null, pendingState = false } = {}) {
+function fixture({ sessionFails = false, saved = null, pendingState = false, pendingSession = false, sessionResult = true } = {}) {
   const dom = new JSDOM(html, { url: 'https://localhost/read/index.html', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
   let now = Date.parse('2026-11-03T12:00:00+08:00');
   let calls = 0, sessions = 0;
+  let resolveSession = null, resolveState = null;
   const highlightCalls = [], dailyWords = [];
   const preparations = [];
   const notices = [];
@@ -36,10 +37,15 @@ function fixture({ sessionFails = false, saved = null, pendingState = false } = 
     closePopover() {}, openPopover() {},
     getProgress: () => null, lastArticleDate: () => null, setReading() {}, setProgress() {}, markRead() {}, markUnread() {},
     describe: () => ({ label: '待读' }), icon: () => w.document.createElement('span'),
-    hasSession: async () => { sessions++; if (sessionFails) throw new Error('offline'); return true; },
+    hasSession: async () => {
+      sessions++;
+      if (pendingSession) return new Promise(resolve => { resolveSession = resolve; });
+      if (sessionFails) throw new Error('offline');
+      return sessionResult;
+    },
     loadState: async () => {
       calls++;
-      if (pendingState) return new Promise(() => {});
+      if (pendingState) return new Promise(resolve => { resolveState = resolve; });
       if (failure) throw new Error(failure);
       return { today: { date: date(), status: { a_count: 1, a_finished_count: 0, c_count: 0, c_finished_count: 0 } },
         article: { date: date(), title: 'Daily article', subtitle: '每日文章', paragraphs: ['Birds fly.'] }, offline,
@@ -51,7 +57,9 @@ function fixture({ sessionFails = false, saved = null, pendingState = false } = 
   return { dom, w, preparations, notices, highlightCalls, dailyWords, calls: () => calls, sessions: () => sessions,
     fail(message) { failure = message; }, offline(value) { offline = value; }, failVocab(message) { vocabFailure = message; },
     tomorrow() { now += 86400000; }, minute() { now += 60001; }, restoreSession() { sessionFails = false; },
-    setCounts(value) { counts = value; w.document.dispatchEvent(new w.CustomEvent('hwfee:vocab')); } };
+    setCounts(value) { counts = value; w.document.dispatchEvent(new w.CustomEvent('hwfee:vocab')); },
+    finishSession(val = true) { resolveSession?.(val); },
+    finishState(val) { resolveState?.(val); } };
 }
 
 test('only changed totals transition and stat nodes survive refreshes', async () => {
@@ -224,5 +232,95 @@ test('the reader shows highlight failure and an explicit retry without leaving t
     assert.equal(f.highlightCalls.length, before + 1);
     assert.match(f.w.document.getElementById('readerHighlightState').textContent, /今日学习下划线/);
     assert.equal(f.w.document.getElementById('readerView').hidden, false);
+  } finally { f.dom.window.close(); }
+});
+
+test('frame-0 hydration renders cached hero before hasSession resolves and clears cleanly if disconnected', async () => {
+  const f = fixture({
+    pendingSession: true,
+    saved: {
+      today: { date: '2026-11-03', status: { a_count: 20, a_finished_count: 5, c_count: 10, c_finished_count: 2 }, book: 'CET4' },
+      article: { date: '2026-11-03', title: 'Instant Frame 0', subtitle: '秒开缓存', paragraphs: ['Cached body.'] },
+    },
+  });
+  try {
+    assert.match(f.w.document.getElementById('heroSlot').textContent, /Instant Frame 0/);
+    assert.equal(f.w.document.getElementById('syncPill').hidden, false);
+    f.finishSession(false);
+    await settle();
+    assert.match(f.w.document.getElementById('heroSlot').textContent, /还没有连接扇贝/);
+    assert.equal(f.w.document.getElementById('syncPill').hidden, true);
+  } finally { f.dom.window.close(); }
+});
+
+test('cache miss renders height-matched skeleton hero and transitions cleanly preserving stat nodes', async () => {
+  const f = fixture({ pendingState: true });
+  try {
+    const tilesBefore = [...f.w.document.querySelectorAll('#stats .stat')];
+    const heroSlot = f.w.document.getElementById('heroSlot');
+    assert.ok(heroSlot.querySelector('.hero.is-skeleton'));
+    assert.doesNotMatch(heroSlot.textContent, /正在读取/);
+    assert.equal(f.w.document.getElementById('syncPill').hidden, true);
+    assert.ok(tilesBefore[0].querySelector('.skel-val'));
+    await settle();
+    assert.ok(heroSlot.querySelector('.hero.is-skeleton'), 'stays on skeleton until loadState resolves');
+    f.finishState({
+      today: { date: '2026-11-03', status: { a_count: 10, a_finished_count: 4, c_count: 5, c_finished_count: 1 } },
+      article: { date: '2026-11-03', title: 'Loaded Fresh', subtitle: '新文章', paragraphs: ['Fresh words.'] },
+      offline: false,
+    });
+    await settle();
+    assert.equal(heroSlot.querySelector('.hero.is-skeleton'), null);
+    assert.match(heroSlot.textContent, /Loaded Fresh/);
+    assert.deepEqual([...f.w.document.querySelectorAll('#stats .stat')], tilesBefore);
+    assert.equal(tilesBefore[0].querySelector('.v').textContent, '4/10');
+  } finally { f.dom.window.close(); }
+});
+
+test('repeated home renders reuse existing recent cards and cover img elements', async () => {
+  const f = fixture();
+  try {
+    const item = { date: '2026-11-03', title: 'Cover Stable', words: 12, paragraphs: 2, cover: 'https://example.invalid/cover.jpg' };
+    f.w.cachedArticles = () => [item];
+    await settle();
+    const card = f.w.document.querySelector('#recentList .rcard');
+    const img = card.querySelector('img');
+    assert.ok(card && img);
+    f.setCounts({ wordbook: 12, learned: 34 });
+    f.w.cachedArticles = () => [{ ...item, title: 'Cover Stable Updated' }];
+    f.w.document.dispatchEvent(new f.w.CustomEvent('hwfee:vocab'));
+    await f.w.hwfeeRefreshRead();
+    await settle();
+    const afterCard = f.w.document.querySelector('#recentList .rcard');
+    assert.equal(afterCard, card);
+    assert.equal(afterCard.querySelector('img'), img);
+    assert.equal(afterCard.querySelector('.rt').textContent, 'Cover Stable Updated');
+  } finally { f.dom.window.close(); }
+});
+
+test('stale-day cached stats show skeleton shimmer while syncing and resolve to today numbers', async () => {
+  const f = fixture({
+    pendingState: true,
+    saved: {
+      today: { date: '2026-11-01', status: { a_count: 30, a_finished_count: 30, c_count: 20, c_finished_count: 20 }, book: 'CET4' },
+      article: { date: '2026-11-01', title: 'Old Day Article', subtitle: '前天文章', paragraphs: ['Old text.'] },
+    },
+  });
+  try {
+    await settle();
+    const tiles = [...f.w.document.querySelectorAll('#stats .stat')];
+    assert.ok(tiles[0].querySelector('.skel-val'), 'stale day should show skeleton while syncing');
+    assert.ok(tiles[1].querySelector('.skel-val'), 'stale day should show skeleton while syncing');
+    assert.equal(tiles[0].getAttribute('aria-busy'), 'true');
+    assert.equal(f.w.document.getElementById('syncPill').hidden, false);
+    f.finishState({
+      today: { date: '2026-11-03', status: { a_count: 15, a_finished_count: 2, c_count: 8, c_finished_count: 0 } },
+      article: { date: '2026-11-03', title: 'Today Article', subtitle: '今日文章', paragraphs: ['New text.'] },
+      offline: false,
+    });
+    await settle();
+    assert.equal(tiles[0].querySelector('.v').textContent, '2/15');
+    assert.equal(tiles[0].hasAttribute('aria-busy'), false);
+    assert.equal(f.w.document.getElementById('syncPill').hidden, true);
   } finally { f.dom.window.close(); }
 });

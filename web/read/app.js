@@ -21,7 +21,10 @@ const LONG_PRESS_MS = 520;
 const READER_TOP = 60; // fixed reader controls
 const RING_R = 29;
 
-const view = { status: 'loading', connected: false, today: null, article: null, offline: false, error: null };
+const view = { status: 'loading', connected: false, today: null, article: null, offline: false, error: null, errorCode: '', syncing: false };
+let lastHeroSignature = '';
+let lastHeroKind = '';
+let recentHydrated = false;
 let fontSize = storedSize() || (matchMedia('(max-width:760px)').matches ? 19 : 21);
 let homeScroll = 0;
 let progressFrame = 0;
@@ -109,50 +112,86 @@ function renderTiles() {
   const s = view.today?.status;
   const counts = vocabCounts();
   const stats = $('stats');
+  const todayStr = localDate();
+  const dailyPending = Boolean(view.syncing && (!view.today || view.today.date !== todayStr));
   const tiles = [
     { k: '今日新词', d: s?.a_finished_count, t: s?.a_count },
     { k: '复习', d: s?.c_finished_count, t: s?.c_count },
   ];
   const values = tiles.map(tile => {
     const known = Number.isFinite(tile.d) && Number.isFinite(tile.t);
-    return [tile.k, known ? tile.d : '—', known ? `/${tile.t}` : ''];
+    const showSkel = dailyPending;
+    return [tile.k, known ? tile.d : '—', known ? `/${tile.t}` : '', false, showSkel];
   });
-  values.push(['生词本', counts?.wordbook ?? '—', counts?.wordbook != null ? '词' : '', true],
-    ['已掌握', counts?.learned ?? '—', counts?.learned != null ? '词' : '']);
-  values.forEach(([label, value, suffix, accent], index) => {
+  values.push(
+    ['生词本', counts?.wordbook ?? '—', counts?.wordbook != null ? '词' : '', true, counts == null && view.syncing],
+    ['已掌握', counts?.learned ?? '—', counts?.learned != null ? '词' : '', false, counts == null && view.syncing]);
+  values.forEach(([label, value, suffix, accent, showSkel], index) => {
     let tile = stats.children[index];
-    if (!tile) { stats.append(stat(label, value, suffix, accent)); return; }
+    if (!tile) {
+      tile = stat(label, '', '', accent);
+      stats.append(tile);
+    }
     const current = tile.querySelector('.v');
+    if (showSkel) {
+      tile.setAttribute('aria-busy', 'true');
+      if (!current.querySelector('.skel-val')) {
+        const bar = el('span', undefined, 'skel-val');
+        bar.setAttribute('aria-hidden', 'true');
+        current.replaceChildren(bar);
+      }
+      return;
+    }
+    tile.removeAttribute('aria-busy');
+    const hadSkel = Boolean(current.querySelector('.skel-val'));
     const next = String(value) + (suffix || '');
-    if (current.textContent === next) return;
+    if (!hadSkel && current.textContent === next) return;
     current.textContent = String(value);
     if (suffix) current.append(el('small', suffix));
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!hadSkel && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
       current.getAnimations?.().forEach(animation => animation.cancel());
       current.animate?.([{ opacity: .35 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
     }
   });
 }
 
-function coverFor(article, big) {
+function wireCoverImage(cover, src, letter) {
+  cover.classList.add('has-img');
+  const img = document.createElement('img');
+  img.decoding = 'async';
+  img.alt = '';
+  img.addEventListener('load', () => img.classList.add('is-loaded'), { once: true });
+  img.onerror = () => {
+    img.remove();
+    cover.classList.remove('has-img');
+    cover.replaceChildren(letter());
+  };
+  img.src = src;
+  if (img.complete && img.naturalWidth > 0) img.classList.add('is-loaded');
+  cover.replaceChildren(img);
+}
+
+function coverFor(article) {
   const cover = el('div', undefined, 'cover');
   const letter = () => el('span', (article.title || '?').trim().charAt(0).toUpperCase());
-  if (article.cover) {
-    const img = document.createElement('img');
-    img.src = article.cover;
-    img.alt = '';
-    img.onerror = () => { img.remove(); cover.append(letter()); };
-    cover.append(img);
-  } else {
-    cover.append(letter());
-  }
+  cover.dataset.cover = article.cover || '';
+  if (article.cover) wireCoverImage(cover, article.cover, letter);
+  else cover.append(letter());
   return cover;
 }
 
-function emptyCard(message, buttonLabel, onClick) {
+function emptyCard(message, buttonLabel, onClick, secondary = null) {
   const card = el('div', undefined, 'empty');
   card.append(el('p', message));
-  if (buttonLabel) {
+  if (buttonLabel && secondary) {
+    const actions = el('div', undefined, 'empty-actions');
+    const btn = el('button', buttonLabel, 'btn is-primary');
+    btn.onclick = onClick;
+    const alt = el('button', secondary.label, 'btn');
+    alt.onclick = secondary.onClick;
+    actions.append(btn, alt);
+    card.append(actions);
+  } else if (buttonLabel) {
     const btn = el('button', buttonLabel, 'btn is-primary');
     btn.onclick = onClick;
     card.append(btn);
@@ -160,20 +199,66 @@ function emptyCard(message, buttonLabel, onClick) {
   return card;
 }
 
+function heroSkeleton() {
+  const card = el('div', undefined, 'hero is-skeleton');
+  card.setAttribute('aria-busy', 'true');
+  card.setAttribute('aria-label', '正在加载今日精读');
+  const row = el('div', undefined, 'hrow');
+  const cover = el('div', undefined, 'skel-cover');
+  const m = el('div', undefined, 'm');
+  m.append(
+    el('span', undefined, 'skel-bar is-kicker'),
+    el('span', undefined, 'skel-bar is-title'),
+    el('span', undefined, 'skel-bar is-title-short'),
+    el('span', undefined, 'skel-bar is-meta'));
+  row.append(cover, m);
+  const act = el('div', undefined, 'hact');
+  act.append(el('span', undefined, 'skel-bar is-status'), el('span', undefined, 'skel-circle'));
+  card.append(row, act);
+  return card;
+}
+
+function buildHeroMeta(a, words, hits, offline) {
+  const m = el('div', undefined, 'm');
+  m.append(el('div', a.date === localDate() ? '今日短文' : '继续精读', 'kk'), el('div', a.title, 'tt'));
+  const day = a.date === localDate() ? '今天'
+    : `${Number(a.date.slice(5, 7))}月${Number(a.date.slice(8))}日`;
+  const dayLine = el('div', undefined, 'ss');
+  dayLine.append(day);
+  if (hits) dayLine.append(' · ', el('span', `命中今日 ${hits} 词`, 'hit-words'));
+  const ss = el('div', undefined, 'ss');
+  ss.append(`${words} 词 · 约 ${Math.ceil(words / 60)} 分钟`);
+  if (offline) ss.append(' ', el('span', '离线缓存', 'chip'));
+  m.append(dayLine, ss);
+  return m;
+}
+
 function renderHero() {
   const slot = $('heroSlot');
-  slot.replaceChildren();
 
   if (view.status === 'loading') {
-    slot.append(emptyCard('正在读取今天的记录…'));
+    if (lastHeroKind === 'skeleton' && slot.querySelector('.hero.is-skeleton')) return;
+    lastHeroKind = 'skeleton';
+    lastHeroSignature = 'skeleton';
+    slot.replaceChildren(heroSkeleton());
     return;
   }
   if (view.error) {
-    slot.append(emptyCard('读取失败：' + view.error, '重试', () => refresh()));
+    const sig = JSON.stringify(['error', view.error, view.errorCode]);
+    if (sig === lastHeroSignature) return;
+    lastHeroKind = 'error';
+    lastHeroSignature = sig;
+    const secondary = view.errorCode === 'UNAUTHORIZED'
+      ? { label: '去设置连接', onClick: () => window.top?.hwfeeShowTab?.('settings') }
+      : null;
+    slot.replaceChildren(emptyCard('读取失败：' + view.error, '重试', () => refresh(), secondary));
     return;
   }
   if (!view.connected) {
-    slot.append(emptyCard(
+    if (lastHeroSignature === 'disconnected') return;
+    lastHeroKind = 'disconnected';
+    lastHeroSignature = 'disconnected';
+    slot.replaceChildren(emptyCard(
       '还没有连接扇贝。连接以后，今天的词表和短文会自动取回来。',
       '去设置连接',
       () => window.top?.hwfeeShowTab?.('settings')));
@@ -182,60 +267,124 @@ function renderHero() {
   const recentDate = lastArticleDate();
   const a = (recentDate === view.article?.date ? view.article : cachedArticle(recentDate)) || view.article;
   if (!a) {
-    slot.append(emptyCard('今天还没有文章。'));
+    if (lastHeroSignature === 'empty') return;
+    lastHeroKind = 'empty';
+    lastHeroSignature = 'empty';
+    slot.replaceChildren(emptyCard('今天还没有文章。'));
     return;
   }
 
   const words = countWords(a.paragraphs);
-  const hero = el('a', undefined, 'hero');
-  hero.href = '#a=' + a.date;
-
   const status = describe(getProgress(a.date));
-  const m = el('div', undefined, 'm');
-  m.append(el('div', a.date === localDate() ? '今日短文' : '继续精读', 'kk'), el('div', a.title, 'tt'));
-  const day = a.date === localDate() ? '今天'
-    : `${Number(a.date.slice(5, 7))}月${Number(a.date.slice(8))}日`;
-  const dayLine = el('div', undefined, 'ss');
-  dayLine.append(day);
   const hits = Array.isArray(a.matchedTodayWords) ? a.matchedTodayWords.length : 0;
-  if (hits) dayLine.append(' · ', el('span', `命中今日 ${hits} 词`, 'hit-words'));
-  const ss = el('div', undefined, 'ss');
-  ss.append(`${words} 词 · 约 ${Math.ceil(words / 60)} 分钟`);
-  if (view.offline) ss.append(' ', el('span', '离线缓存', 'chip'));
-  m.append(dayLine, ss);
+  const coverSrc = a.cover || '';
+  const signature = JSON.stringify(['article', a.date, a.title, coverSrc, words, hits, view.offline, status.state, status.pct]);
+  if (signature === lastHeroSignature) return;
 
-  const row = el('div', undefined, 'hrow');
-  row.append(coverFor(a), m);
-  const act = el('div', undefined, 'hact');
+  const existing = slot.firstElementChild;
+  const canReuse = existing?.classList.contains('hero') && !existing.classList.contains('is-skeleton')
+    && existing.dataset.date === a.date;
   const stText = status.state === 'reading' ? `继续阅读 · ${status.label}` : status.label;
+
+  if (canReuse) {
+    const oldRow = existing.querySelector('.hrow');
+    const oldCover = oldRow?.querySelector('.cover');
+    if (oldCover && oldCover.dataset.cover !== coverSrc) {
+      oldCover.dataset.cover = coverSrc;
+      const letter = () => el('span', (a.title || '?').trim().charAt(0).toUpperCase());
+      if (coverSrc) wireCoverImage(oldCover, coverSrc, letter);
+      else {
+        oldCover.classList.remove('has-img');
+        oldCover.replaceChildren(letter());
+      }
+    }
+    const oldMeta = oldRow?.querySelector('.m');
+    if (oldMeta) oldMeta.replaceWith(buildHeroMeta(a, words, hits, view.offline));
+    const oldAct = existing.querySelector('.hact');
+    if (oldAct) oldAct.replaceChildren(el('div', stText, 'st is-' + status.state), goButton(status));
+    lastHeroKind = 'article';
+    lastHeroSignature = signature;
+    return;
+  }
+
+  const wasEmptyOrSkel = lastHeroKind === 'skeleton' || lastHeroKind === 'error' || lastHeroKind === 'empty';
+  const hero = el('a', undefined, 'hero' + (wasEmptyOrSkel && !matchMedia('(prefers-reduced-motion: reduce)').matches ? ' is-enter' : ''));
+  hero.href = '#a=' + a.date;
+  hero.dataset.date = a.date;
+  const row = el('div', undefined, 'hrow');
+  row.append(coverFor(a), buildHeroMeta(a, words, hits, view.offline));
+  const act = el('div', undefined, 'hact');
   act.append(el('div', stText, 'st is-' + status.state), goButton(status));
   hero.append(row, act);
   bindCard(hero, a.date, () => openArticle(a));
-  slot.append(hero);
+  slot.replaceChildren(hero);
+  lastHeroKind = 'article';
+  lastHeroSignature = signature;
 }
 
 function renderRecent() {
   const list = cachedArticles().slice(0, MAX_RECENT);
   $('recentHead').hidden = !list.length;
   const box = $('recentList');
-  box.replaceChildren();
   const today = localDate();
-  for (const item of list) {
-    const row = el('a', undefined, 'rcard');
-    row.href = '#a=' + item.date;
-    bindCard(row, item.date, () => {
-      const article = cachedArticle(item.date);
-      if (article) openArticle(article);
-    });
-    const body = el('div', undefined, 'rbody');
-    body.append(el('div', item.title, 'rt'), el('div', `${item.words} 词 · ${item.paragraphs} 段`, 'rp'));
-    const isToday = item.date === today;
-    const side = el('div', undefined, 'rside');
-    side.append(el('span', isToday ? '今天' : item.date.slice(5).replace('-', '/'), 'rd' + (isToday ? ' is-today' : '')),
-      statePill(describe(getProgress(item.date))));
-    row.append(coverFor(item), body, side);
-    box.append(row);
+  const existing = new Map();
+  for (const child of [...box.children]) {
+    if (child.dataset?.date) existing.set(child.dataset.date, child);
   }
+  const desired = [];
+  for (const item of list) {
+    const isToday = item.date === today;
+    const status = describe(getProgress(item.date));
+    const coverSrc = item.cover || '';
+    const sig = JSON.stringify([item.title, item.words, item.paragraphs, coverSrc, isToday, status.state, status.pct]);
+    let row = existing.get(item.date);
+    if (row) {
+      existing.delete(item.date);
+      if (row.dataset.sig !== sig) {
+        row.dataset.sig = sig;
+        const cover = row.querySelector('.cover');
+        if (cover && cover.dataset.cover !== coverSrc) {
+          cover.dataset.cover = coverSrc;
+          const letter = () => el('span', (item.title || '?').trim().charAt(0).toUpperCase());
+          if (coverSrc) wireCoverImage(cover, coverSrc, letter);
+          else {
+            cover.classList.remove('has-img');
+            cover.replaceChildren(letter());
+          }
+        }
+        const rt = row.querySelector('.rt');
+        if (rt) rt.textContent = item.title;
+        const rp = row.querySelector('.rp');
+        if (rp) rp.textContent = `${item.words} 词 · ${item.paragraphs} 段`;
+        const side = row.querySelector('.rside');
+        if (side) side.replaceChildren(
+          el('span', isToday ? '今天' : item.date.slice(5).replace('-', '/'), 'rd' + (isToday ? ' is-today' : '')),
+          statePill(status));
+      }
+    } else {
+      row = el('a', undefined, 'rcard' + (recentHydrated && !matchMedia('(prefers-reduced-motion: reduce)').matches ? ' is-enter' : ''));
+      row.href = '#a=' + item.date;
+      row.dataset.date = item.date;
+      row.dataset.sig = sig;
+      bindCard(row, item.date, () => {
+        const article = cachedArticle(item.date);
+        if (article) openArticle(article);
+      });
+      const body = el('div', undefined, 'rbody');
+      body.append(el('div', item.title, 'rt'), el('div', `${item.words} 词 · ${item.paragraphs} 段`, 'rp'));
+      const side = el('div', undefined, 'rside');
+      side.append(
+        el('span', isToday ? '今天' : item.date.slice(5).replace('-', '/'), 'rd' + (isToday ? ' is-today' : '')),
+        statePill(status));
+      row.append(coverFor(item), body, side);
+    }
+    desired.push(row);
+  }
+  for (const stale of existing.values()) stale.remove();
+  desired.forEach((node, index) => {
+    if (box.children[index] !== node) box.insertBefore(node, box.children[index] ?? null);
+  });
+  recentHydrated = true;
 }
 
 function goButton(status) {
@@ -295,6 +444,8 @@ function renderHome() {
   $('homeDate').textContent = new Date().toLocaleDateString('zh-CN', {
     month: 'long', day: 'numeric', weekday: 'long',
   });
+  const syncPill = $('syncPill');
+  if (syncPill) syncPill.hidden = !view.syncing || view.status === 'loading';
   renderTiles();
   // Restore the last totals immediately, then recheck page metadata independently
   // of the six-hour highlight cache.
@@ -533,6 +684,7 @@ function applyState(next) {
   view.status = 'ready';
   view.connected = true;
   view.error = null;
+  view.errorCode = '';
   view.today = next.today;
   view.article = next.article;
   view.offline = Boolean(next.offline);
@@ -577,10 +729,11 @@ async function refresh() {
       }
     }
   } catch (error) {
-    if (!view.article) { view.status = 'error'; view.error = error.message; }
+    if (!view.article) { view.status = 'error'; view.error = error.message; view.errorCode = error?.code || ''; }
     feedback('刷新失败', { kind: 'error', detail: error.message });
   } finally {
     refreshing = false;
+    view.syncing = false;
     btn.classList.remove('is-busy');
     btn.disabled = false;
     window.top?.hwfeeReadBusy?.(false);
@@ -652,20 +805,45 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) flush
 async function init() {
   hydrateIcons();
   initGestures($('article'));
+
+  const preSaved = cachedState();
+  if (preSaved) {
+    view.status = 'ready';
+    view.connected = true;
+    view.today = preSaved.today;
+    view.article = preSaved.article;
+    view.offline = false;
+    view.syncing = true;
+    setTodayVocabulary(preSaved.today?.words, preSaved.today?.date);
+  } else {
+    view.status = 'loading';
+    view.syncing = true;
+  }
   renderHome();
+  window.top?.hwfeeReadReady?.(window);
 
   let session;
   try {
     session = await hasSession();
   } catch (error) {
+    view.syncing = false;
     view.status = 'error';
+    view.connected = false;
+    view.today = null;
+    view.article = null;
     view.error = error.message;
+    view.errorCode = error?.code || '';
     renderHome();
     return;
   }
   if (!session) {
+    view.syncing = false;
     view.status = 'ready';
     view.connected = false;
+    view.today = null;
+    view.article = null;
+    view.error = null;
+    view.errorCode = '';
     renderHome();
     return;
   }
@@ -675,13 +853,22 @@ async function init() {
     applyState(saved);
     renderHome();
     void loadHighlightVocab().catch(() => {});
+  } else if (preSaved) {
+    view.status = 'loading';
+    view.today = null;
+    view.article = null;
+    renderHome();
   }
   try {
-    applyState(await loadState());
+    const next = await loadState();
+    view.syncing = false;
+    applyState(next);
     if (!saved) void loadHighlightVocab().catch(() => {});
   } catch (error) {
+    view.syncing = false;
     view.status = 'error';
     view.error = error.message;
+    view.errorCode = error?.code || '';
   }
   renderHome();
 

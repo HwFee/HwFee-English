@@ -2,6 +2,13 @@
 
 版本演进、关键架构调整、安全加固与已记录的自动化/联调验证摘要。所有条目由早期评审与验收记录汇总而来。
 
+## v1.0.17（2026-12-28，`versionCode 18`）
+
+- **冷启动启动屏与 Tab 连续性**：`MainActivity` 接入 `SplashScreen.setKeepOnScreenCondition`（1,200 ms 超时兜底），等待首帧稳定后再撤掉启动屏；`GlassState` 持久化并恢复上次停留的 `listen` / `read` 标签（忽略 `settings`），并新增 `TabBar.markReady()` 与外壳 `hwfeeListenReady` / `hwfeeReadReady`、metrics、外观协同握手（700 ms 兜底，双 rAF 释放）。外壳 `<head>` 同步标记 `hwfee-native-chrome` 与 `data-boot-tab`，并在扇贝登录/保存 Cookie/断开连接时一并清理阅读会话缓存。
+- **「我的精读」首帧直出、等高骨架屏与 DOM 复用**：`web/read/index.html` 与 `style.css` 增加 `<head>` 同步镜像原生状态与色板、日期行右侧安静的 `· 同步中` 指示、1:1 等高骨架屏（`.hero.is-skeleton` / `.skel-val`）、中性封面加载底色及 `prefers-reduced-motion` 降级；`app.js` 在 `init()` 中先同步渲染 `cachedState()` 首帧（久未打开时过期日新词/复习显示骨架占位，空缓存/切号直接显示等高骨架），并将 `renderHero()` / `renderRecent()` 改为签名校验与按 `date` 的 DOM diff 复用，避免重复销毁重建卡片和封面图片。
+- **「我的精听」原子首屏与读盘缓存**：`LessonStore.libraryData()` 改为单次读取 `meta.json` 并按目录名/mtime/size 做指纹缓存；`LessonServer` 在下发 `library.html` 时直接内联 V3 样式、字体预加载、中性封面占位及防闪烁 `hwfee-boot`（盘上课程与模板文件保持只读不变）；`library-shim.js` 守卫样式注入并为封面图片开启 `decoding="async"` 与加载渐显，在 `installPreview(); render();` 完成后再揭开页面并通知外壳。
+- **验证**：`npm run test:web` 300 项全部通过；Android 本地单测 215 项（212 通过、3 项 Windows 符号链接跳过、0 失败）；`npm run lint:android`（0 错误）、`npm run assets:check`、`npm run check:docs` 均通过；无头 Chromium `390×844` 冷启动实测空缓存 CLS `0.005`（骨架/主卡片高度差 `4.5px`）、跨天旧缓存 CLS `0.0343`；签名 Release APK 体积 `13,446,711` 字节（`0` 个 `.sfc` 条目，SHA-256 `a5d3b9978235d1274093641491f7e378988a8127f2537adf86139a64df3a15b1`）。真机留待通过应用内更新（`1.0.16 → 1.0.17`）验收。
+
 ## v1.0.16（2026-12-27，`versionCode 17`）
 
 - **Glasmio 液态玻璃浮层全面升级**：原生玻璃引擎从 `io.github.kyant0:backdrop` 迁移至 `io.github.neoruaa.glasmio:glasmio-ui:0.1.7`（`minSdk 31` / `compileSdk 37.1`），移除 6 个旧底栏手势文件，同时完整保留原有 HTML 降级路径（`.tabs` / `.import` / `.chrome` / `.mini-player` / `.toast`）：

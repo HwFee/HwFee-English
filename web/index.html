@@ -8,6 +8,22 @@
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <title>HwFee English</title>
 <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="preload" href="./fonts/NotoSansSC.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+(function () {
+  var root = document.documentElement;
+  try {
+    if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.TabBar) {
+      root.classList.add('hwfee-native-chrome');
+    }
+  } catch (e) {}
+  try {
+    root.dataset.bootTab = localStorage.getItem('hwfee:lastTab') === 'read' ? 'read' : 'listen';
+  } catch (e) {
+    root.dataset.bootTab = 'listen';
+  }
+})();
+</script>
 <link rel="stylesheet" href="./shell.css">
 <script src="./listen/saved-state.js"></script>
 <script type="module" src="./shell.js"></script>

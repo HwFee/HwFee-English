@@ -103,18 +103,82 @@ public final class LessonServer {
                 new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
     }
 
+    private static final String LIBRARY_V3_CSS = ""
+            + "@font-face{font-family:'Noto Sans SC';src:url('/fonts/NotoSansSC.woff2') format('woff2');font-weight:100 900;font-display:swap}"
+            + "html,body{font-family:'Noto Sans SC',-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei',sans-serif}"
+            + ".wrap{padding-bottom:calc(var(--island-reserve,92px) + env(safe-area-inset-bottom) + 64px)}"
+            + ".stat{padding:15px 17px}.stat .k{display:flex;align-items:center;justify-content:space-between}"
+            + ".stat .v{font-size:29px;line-height:1.18}.stat .v small{font-size:14.5px}.stat.rev .v{color:var(--acc)}"
+            + ".stat .chev-mini{color:var(--ink3);font-size:18px;line-height:1}.week{gap:5px;margin-top:9px}.week i{height:5px}"
+            + ".hero .cover{width:96px;height:96px}.hero .hk{font-size:12.5px;font-weight:600;color:var(--acc)}"
+            + ".hero .tt{font-size:16.5px;-webkit-line-clamp:2}.hero .ss{font-size:12.5px;margin-top:5px}"
+            + ".hero .hact{justify-content:space-between}.hero .st{flex:1}.hero .go{width:44px;height:44px}"
+            + "h2{font-size:21px;margin:30px 0 12px}#hSaved,#hLib{display:flex;align-items:center;justify-content:space-between;gap:10px}"
+            + "#hSaved .saved-title,#hLib .library-title{display:flex;align-items:baseline;min-width:0}"
+            + "#hSaved .saved-title small{margin-left:5px;color:var(--ink3);font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}"
+            + ".review-link{display:inline-flex;align-items:center;justify-content:center;flex:none;height:28px;padding:0 11px;border-radius:999px;background:var(--acc-soft);color:var(--acc-ink);font-size:12.5px;font-weight:600}"
+            + ".saved{display:block;overflow:hidden;border-radius:20px;background:var(--surface);box-shadow:0 0 0 .5px rgba(0,0,0,.04)}"
+            + ".saved .sv{display:flex;align-items:center;gap:12px;padding:14px 14px 14px 16px;border-radius:0;box-shadow:none}"
+            + ".saved .sv+.sv{border-top:.5px solid var(--line)}"
+            + ".sv-main{flex:1;min-width:0;text-align:left;cursor:pointer;outline:none}.sv-main:active{opacity:.72}"
+            + ".sv-main:focus-visible{border-radius:6px;box-shadow:0 0 0 2px var(--acc)}"
+            + ".saved .sv .s{font-size:14.5px;line-height:1.42;letter-spacing:-.01em}"
+            + ".saved .sv .t{font-size:13px;line-height:1.45;margin-top:3px}"
+            + ".saved .sv .w{display:flex;align-items:center;gap:5px;min-width:0;margin-top:6px;line-height:1.35}"
+            + ".sv-source-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"
+            + ".sv-source-seg{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}"
+            + ".sv-actions{display:flex;align-items:center;gap:6px;flex:none}"
+            + ".saved .sv button{display:grid;place-items:center;padding:0}"
+            + ".saved .sv .sv-play{width:36px;height:36px;border-radius:50%;background:var(--acc-soft);color:var(--acc);transition:transform .14s ease}"
+            + ".saved .sv .sv-play:active{transform:scale(.92)}"
+            + ".saved .sv .sv-remove{width:30px;height:30px;border-radius:50%;background:none;color:var(--acc);opacity:.75}"
+            + ".saved .sv .sv-remove:active{background:var(--track);opacity:1}"
+            + ".saved .empty{padding:22px;background:none;border-radius:0}"
+            + ".saved-toggle{display:flex;align-items:center;justify-content:center;gap:4px;width:100%;height:42px;border-top:.5px solid var(--line);color:var(--acc-ink);font-size:13px;font-weight:600}"
+            + ".saved-toggle:active{background:var(--track)}"
+            + ".mini-seg{display:inline-flex;flex:none;padding:2px;border-radius:9px;background:var(--track)}"
+            + ".mini-seg button{height:26px;padding:0 10px;border-radius:7px;color:var(--ink2);font-size:12px;font-weight:600;white-space:nowrap;transition:background .16s var(--ease),color .16s var(--ease)}"
+            + ".mini-seg button.is-on{background:var(--surface);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}"
+            + ".grid{gap:11px}.card{position:relative;gap:11px}.card:hover{transform:none}.card[hidden]{display:none}"
+            + ".card .top>div:nth-child(2){flex:1}.card .tt{font-size:15px}.card .cover{width:54px;height:54px}"
+            + ".dots{margin-left:auto;display:grid;place-items:center;flex:none;width:30px;height:30px;border-radius:50%;color:var(--ink3);font-size:20px;line-height:1}"
+            + ".dots:active,.dots.is-open{background:var(--track);color:var(--ink)}"
+            + ".course-menu{position:absolute;top:44px;right:14px;z-index:20;min-width:124px;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 10px 28px rgba(0,0,0,.16)}"
+            + ".course-menu[hidden]{display:none}.course-menu button{display:block;width:100%;padding:8px 11px;border-radius:8px;color:var(--danger);text-align:left;font-size:13px;font-weight:600}"
+            + ".course-menu button:active{background:var(--track)}"
+            + ".links a{display:grid;place-items:center;height:35px;padding:0 8px}"
+            + ".rv-b{gap:22px}.rv-b .big{width:108px;height:108px}.rv-b .flip{min-height:136px;padding:20px}"
+            + ".rv-b .flip .q{font-size:15px;letter-spacing:0}.rv-b .grade button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:54px;font-size:14px}"
+            + ".rv-b .grade button::after{font-size:10.5px;font-weight:500;opacity:.75}"
+            + ".rv-b .grade button[data-g='0']::after{content:'保留 · 本轮再练'}.rv-b .grade button[data-g='1']::after{content:'保留收藏'}.rv-b .grade button[data-g='2']::after{content:'移出收藏'}"
+            + "@media(max-width:360px){.mini-seg button{padding:0 8px}.saved .sv{gap:8px;padding-left:14px}.sv-actions{gap:3px}.review-link{padding:0 9px}}"
+            + "@media(prefers-reduced-motion:reduce){.mini-seg button,.saved .sv .sv-play{transition:none}}";
+
     /**
      * Library fixes that must apply even when the page reloads on its own:
-     * the floating tab bar's clearance and the grid-cell cover stacking.
+     * the floating tab bar's clearance, V3 layout styles, and the grid-cell cover stacking.
      */
     static String injectLibraryFixes(String html) {
         html = injectSavedHooks(html);
-        String fixes = "<style id=\"hwfee-library-fixes\">"
+        String fixes = "<link rel=\"preload\" href=\"/fonts/NotoSansSC.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>"
+                + "<style id=\"hwfee-library-fixes\">"
                 + ".wrap{padding-bottom:calc(var(--island-reserve,92px) + env(safe-area-inset-bottom))}"
                 + ".stats+.empty{margin-top:16px}"
                 + ".cover>*{grid-area:1/1}"
-                + ".cover:has(img),.card .cover:has(img){font-size:0!important;background:none!important}"
-                + "</style>";
+                + ".cover:has(img),.card .cover:has(img){font-size:0!important;background:var(--track)!important}"
+                + ".cover img{opacity:0;transition:opacity .18s ease-out}"
+                + ".cover img.is-loaded{opacity:1}"
+                + "@media (prefers-reduced-motion:reduce){.cover img{opacity:1;transition:none}}"
+                + "</style>"
+                + "<style id=\"hwfee-library-v3\">" + LIBRARY_V3_CSS + "</style>"
+                + "<style id=\"hwfee-library-boot\">html.hwfee-boot body{visibility:hidden}</style>"
+                + "<script>(function(){var r=document.documentElement;r.classList.add('hwfee-boot');"
+                + "setTimeout(function(){r.classList.remove('hwfee-boot');},800);"
+                + "try{var t=window.top&&window.top.document&&window.top.document.documentElement;if(!t)return;"
+                + "if(t.classList.contains('hwfee-native-chrome'))r.classList.add('hwfee-native-chrome');"
+                + "var cs=t.style.colorScheme;if(cs)r.style.colorScheme=cs;"
+                + "['--island-reserve','--hwfee-nav-inset'].forEach(function(k){var v=t.style.getPropertyValue(k);if(v)r.style.setProperty(k,v);});"
+                + "}catch(e){}})();</script>";
         int head = html.indexOf("</head>");
         html = head >= 0 ? html.substring(0, head) + fixes + html.substring(head) : html;
         String shim = "<script src=\"/listen/activity.js\"></script>"

@@ -46,6 +46,11 @@ public class LessonServerInjectionTest {
     public void libraryFixesStillClearTheIsland() {
         String fixed = LessonServer.injectLibraryFixes("<html><head></head><body></body></html>");
         assertTrue(fixed.contains("--island-reserve,92px"));
+        assertTrue(fixed.contains("id=\"hwfee-library-v3\""));
+        assertTrue(fixed.contains("id=\"hwfee-library-boot\""));
+        assertTrue(fixed.contains("rel=\"preload\" href=\"/fonts/NotoSansSC.woff2\""));
+        assertTrue(fixed.contains("background:var(--track)!important"));
+        assertFalse(fixed.contains("background:none!important"));
         assertFalse(fixed.contains("hwfee-player-fixes"));
         assertTrue(fixed.indexOf("library-shim.js") < fixed.indexOf("</body>"));
     }

@@ -80,6 +80,25 @@ const tabBarApi = plugins()?.TabBar ?? null;
 let nativeChromeFailed = false;
 let activeToastUndo = null;
 let toastSeq = 0;
+let bootTabResolved = false;
+let bootMetricsDone = !tabBarApi;
+let bootAppearanceDone = false;
+let bootPaneReady = false;
+let nativeReadySent = false;
+function maybeMarkNativeReady() {
+  if (nativeReadySent || !bootTabResolved || !bootMetricsDone || !bootAppearanceDone || !bootPaneReady) return;
+  nativeReadySent = true;
+  clearTimeout(bootReadyTimer);
+  const send = () => { tabBarApi?.markReady?.()?.catch?.(() => {}); };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(send));
+  else send();
+}
+const bootReadyTimer = setTimeout(() => {
+  bootMetricsDone = true;
+  bootAppearanceDone = true;
+  bootPaneReady = true;
+  maybeMarkNativeReady();
+}, 700);
 function pushToast(payload) {
   if (tabBarApi && !nativeChromeFailed && typeof tabBarApi.setToast === 'function') {
     tabBarApi.setToast(payload)?.catch?.(() => {});
@@ -114,7 +133,11 @@ function fallbackChrome() {
 }
 
 function applyNativeMetrics(m) {
-  if (!m?.available || nativeChromeFailed) return;
+  if (nativeChromeFailed) return;
+  if (!m?.available) {
+    useNativeChrome(false);
+    return;
+  }
   useNativeChrome(true);
   const root = document.documentElement.style;
   if (Number.isFinite(m?.reserve)) root.setProperty('--island-reserve', m.reserve + 'px');
@@ -126,7 +149,10 @@ function applyNativeMetrics(m) {
 
 if (tabBarApi) {
   tabBarApi.addListener('metricsChanged', applyNativeMetrics);
-  tabBarApi.getMetrics().then(applyNativeMetrics).catch(fallbackChrome);
+  tabBarApi.getMetrics()
+    .then(applyNativeMetrics)
+    .catch(fallbackChrome)
+    .finally(() => { bootMetricsDone = true; maybeMarkNativeReady(); });
   tabBarApi.addListener('tabSelected', ({ tab }) => showTab(tab));
   tabBarApi.addListener('actionPressed', ({ action }) => {
     if (action === 'import' && state.tab === 'listen') importLessons();
@@ -219,6 +245,7 @@ function showTab(name) {
   }
 
   state.tab = name;
+  delete document.documentElement.dataset.bootTab;
 
   for (const pane of document.querySelectorAll('.pane')) {
     pane.classList.toggle('is-active', pane.dataset.pane === name);
@@ -302,8 +329,10 @@ function reloadRead() {
   }
 }
 
-function clearVocabCache() {
-  try { localStorage.removeItem('hwfee:vocab'); } catch {}
+function clearReaderSessionCache() {
+  for (const key of ['hwfee:vocab', 'hwfee:reader:last-successful', 'hwfee:reader:session-scope']) {
+    try { localStorage.removeItem(key); } catch {}
+  }
 }
 
 async function finishImport(result, api) {
@@ -684,7 +713,12 @@ function wireListenFrame() {
   listenNavigating = false;
   reviewPageOpen = false;
   propagateReserve();
+  if (bootTabResolved) syncAppearanceDocuments();
   updateImmersive();
+  if (bootTabResolved && state.tab === 'listen') {
+    bootPaneReady = true;
+    maybeMarkNativeReady();
+  }
   try {
     const doc = listenFrame.contentDocument;
     if (doc?.body && doc.body.dataset.hwfeeLessons !== '1') {
@@ -750,7 +784,23 @@ window.hwfeePlayerReady = (source) => {
 };
 playerFrame.addEventListener('load', () => window.hwfeePlayerReady(playerFrame.contentWindow));
 
-readFrame.addEventListener('load', propagateReserve);
+window.hwfeeReadReady = (source) => {
+  if (source !== readFrame.contentWindow) return;
+  propagateReserve();
+  if (bootTabResolved) syncAppearanceDocuments();
+  if (bootTabResolved && state.tab === 'read') {
+    bootPaneReady = true;
+    maybeMarkNativeReady();
+  }
+};
+readFrame.addEventListener('load', () => {
+  propagateReserve();
+  if (bootTabResolved) syncAppearanceDocuments();
+  if (bootTabResolved && state.tab === 'read') {
+    bootPaneReady = true;
+    maybeMarkNativeReady();
+  }
+});
 
 // Android back: the native layer calls this before finishing the activity.
 // true = handled; false = let the system background the task.
@@ -1313,6 +1363,8 @@ async function loadAppearance() {
   if (typeof tabBarApi?.getAppearance !== 'function') {
     appearanceBusy = false;
     renderAppearance({ mode: 'system', dark: Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches) }, false);
+    bootAppearanceDone = true;
+    maybeMarkNativeReady();
     return;
   }
   const revision = ++appearanceRevision;
@@ -1327,6 +1379,9 @@ async function loadAppearance() {
       appearanceBusy = false;
       renderAppearance(appearanceSnapshot, false);
     }
+  } finally {
+    bootAppearanceDone = true;
+    maybeMarkNativeReady();
   }
 }
 
@@ -1395,7 +1450,7 @@ $('shanbayLogin').addEventListener('click', async () => {
     if (result?.connected) {
       invalidateUsage();
       toast('已连接扇贝', { kind: 'success' });
-      clearVocabCache();
+      clearReaderSessionCache();
       reloadRead();
     } else {
       toast('没有拿到登录态', { kind: 'error', detail: '可以再试，或改用粘贴 Cookie' });
@@ -1439,7 +1494,7 @@ $('cookieSave').addEventListener('click', async () => {
     await api.setCookie({ cookie });
     $('cookieInput').value = '';
     $('cookieSettings').open = false;
-    invalidateUsage(); clearVocabCache(); reloadRead(); refreshSettings();
+    invalidateUsage(); clearReaderSessionCache(); reloadRead(); refreshSettings();
     toast('已保存扇贝登录态', { kind: 'success' });
   } catch (error) {
     toast('登录态未保存', { kind: 'error', detail: error.message });
@@ -1453,7 +1508,7 @@ $('shanbayClear').addEventListener('click', async () => {
   await api.clearCookie();
   invalidateUsage();
   toast('已断开扇贝');
-  clearVocabCache();
+  clearReaderSessionCache();
   reloadRead();
   refreshSettings();
 });
@@ -1501,7 +1556,14 @@ $('llmClear').addEventListener('click', async () => {
 // ----------------------------------------------------------------------- boot
 
 // Settings is a destination, not a place to resume into.
-void loadAppearance();
 const savedTab = localStorage.getItem(TAB_KEY);
 showTab(savedTab === 'read' ? 'read' : 'listen');
+bootTabResolved = true;
+if (state.tab === 'listen' && ['interactive', 'complete'].includes(listenFrame.contentDocument?.readyState)) {
+  bootPaneReady = true;
+} else if (state.tab === 'read' && ['interactive', 'complete'].includes(readFrame.contentDocument?.readyState)) {
+  bootPaneReady = true;
+}
+void loadAppearance();
+maybeMarkNativeReady();
 console.log('[shell] ready', location.origin);

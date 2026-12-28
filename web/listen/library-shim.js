@@ -1,8 +1,9 @@
 // Live library state, injected by LessonServer after the generated library has rendered.
 (() => {
-  const previewStyle = document.createElement('style');
-  previewStyle.id = 'hwfee-library-v3';
-  previewStyle.textContent = `
+  if (!document.getElementById('hwfee-library-v3')) {
+    const previewStyle = document.createElement('style');
+    previewStyle.id = 'hwfee-library-v3';
+    previewStyle.textContent = `
     @font-face{font-family:'Noto Sans SC';src:url('/fonts/NotoSansSC.woff2') format('woff2');font-weight:100 900;font-display:swap}
     html,body{font-family:'Noto Sans SC',-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei',sans-serif}
     .wrap{padding-bottom:calc(var(--island-reserve,92px) + env(safe-area-inset-bottom) + 64px)}
@@ -53,7 +54,15 @@
     @media(max-width:360px){.mini-seg button{padding:0 8px}.saved .sv{gap:8px;padding-left:14px}.sv-actions{gap:3px}.review-link{padding:0 9px}}
     @media(prefers-reduced-motion:reduce){.mini-seg button,.saved .sv .sv-play{transition:none}}
   `;
-  document.head.append(previewStyle);
+    document.head.append(previewStyle);
+  }
+  const wireCoverImg = (img) => {
+    if (!img) return img;
+    img.decoding = 'async';
+    if (img.complete && img.naturalWidth > 0) img.classList.add('is-loaded');
+    else img.addEventListener('load', () => img.classList.add('is-loaded'), { once: true });
+    return img;
+  };
   let lessons;
   try { lessons = JSON.parse(document.getElementById('data').textContent).lessons; } catch { return; }
   let active = null;
@@ -119,7 +128,7 @@
     hero.href = pick.dir + '/player.html#seg=' + segment;
     const cover = make('div', undefined, 'cover');
     if (pick.image) {
-      const img = make('img'); img.src = pick.image; img.alt = '';
+      const img = wireCoverImg(make('img')); img.src = pick.image; img.alt = '';
       img.onerror = () => img.remove(); cover.append(img);
     }
     cover.append(make('span', (pick.podcast || pick.title || '?').trim()[0].toUpperCase()));
@@ -362,6 +371,7 @@
     if (stat) stat.onclick = openReviewFromView;
     installCourseControls();
     installReviewCopy();
+    for (const img of document.querySelectorAll('#grid .cover img')) wireCoverImg(img);
     document.addEventListener('click', event => {
       const remove = event.target.closest?.('[data-remove-saved]');
       if (remove && !remove.classList.contains('sv-remove')) {
@@ -382,7 +392,8 @@
   });
   window.addEventListener('pageshow', render);
   // load waits for every image; the shell needs working links before remote assets finish.
-  try { window.parent?.hwfeeListenReady?.(window); } catch {}
   installPreview();
   render();
+  document.documentElement.classList.remove('hwfee-boot');
+  try { window.parent?.hwfeeListenReady?.(window); } catch {}
 })();

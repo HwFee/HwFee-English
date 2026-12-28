@@ -185,7 +185,36 @@ a { color: inherit; text-decoration: none; }
   padding: calc(28px + env(safe-area-inset-top)) 20px calc(var(--island-reserve, 92px) + env(safe-area-inset-bottom));
 }
 
-.date { font-size: 13px; font-weight: 600; color: var(--ink2); }
+.date-row { display: flex; align-items: center; gap: 8px; min-height: 19px; }
+.date { font-size: 13px; font-weight: 600; color: var(--ink2); line-height: 19px; }
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 19px;
+  color: var(--ink3);
+}
+.sync-pill i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--acc);
+  animation: hwfee-pulse 1.4s ease-in-out infinite;
+}
+.sync-pill[hidden] { display: none; }
+
+@keyframes hwfee-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+@keyframes hwfee-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes hwfee-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 
 h1 {
   font-size: 34px;
@@ -239,8 +268,10 @@ h1 {
 
 /* Image and letter share one grid cell: a loaded image covers the letter,
    which only shows when there is no image or it fails. */
+.cover.has-img { background: var(--track); }
 .cover > * { grid-area: 1 / 1; }
-.cover img { width: 100%; height: 100%; object-fit: cover; }
+.cover img { width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .18s ease-out; }
+.cover img.is-loaded { opacity: 1; }
 
 /* Two zones: a large-cover row, then a hairline and the state + action row. */
 .hero .hrow { display: flex; align-items: center; gap: 14px; }
@@ -358,9 +389,14 @@ h2 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; margin: 30px 0 1
 .hero, .rcard { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 @media (max-width: 520px) {
-  .hero .cover { width: 96px; height: 96px; border-radius: 18px; }
+  .hero .cover, .skel-cover { width: 96px; height: 96px; border-radius: 18px; }
   .hero .tt { font-size: 16.5px; -webkit-line-clamp: 2; }
-  .hero .go { width: 44px; height: 44px; }
+  .hero .go, .skel-circle { width: 44px; height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-pill i, .skel-bar, .skel-circle, .skel-val, .skel-cover, .hero.is-enter, .rcard.is-enter { animation: none; }
+  .cover img { opacity: 1; transition: none; }
 }
 
 .rcard .rd.is-today { color: var(--acc); font-weight: 600; }
@@ -377,6 +413,23 @@ h2 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; margin: 30px 0 1
   vertical-align: 1px;
 }
 
+.hero.is-skeleton { pointer-events: none; cursor: default; }
+.skel-bar, .skel-circle, .skel-val, .skel-cover {
+  background: linear-gradient(90deg, var(--track) 25%, color-mix(in srgb, var(--surface) 55%, var(--track)) 50%, var(--track) 75%);
+  background-size: 200% 100%;
+  animation: hwfee-shimmer 1.4s linear infinite;
+}
+.skel-val { display: inline-block; width: 58px; height: 26px; vertical-align: -2px; border-radius: 8px; }
+.skel-cover { width: 104px; height: 104px; border-radius: 18px; flex: none; }
+.skel-bar { display: block; height: 12px; border-radius: 6px; }
+.skel-bar.is-kicker { width: 64px; height: 12px; }
+.skel-bar.is-title { width: 92%; height: 17px; margin-top: 8px; }
+.skel-bar.is-title-short { width: 68%; height: 17px; margin-top: 6px; }
+.skel-bar.is-meta { width: 56%; height: 12px; margin-top: 9px; }
+.skel-bar.is-status { width: 88px; height: 13px; }
+.skel-circle { width: 48px; height: 48px; border-radius: 50%; flex: none; margin-left: auto; }
+.hero.is-enter, .rcard.is-enter { animation: hwfee-fade-in .18s ease-out both; }
+
 .empty {
   color: var(--ink3);
   font-size: 14px;
@@ -386,6 +439,9 @@ h2 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; margin: 30px 0 1
   border-radius: 20px;
   margin-top: 16px;
 }
+
+.empty .empty-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 14px; }
+.empty .empty-actions .btn { margin-top: 0; }
 
 .empty p { margin: 0; }
 .empty .btn { margin-top: 14px; }
