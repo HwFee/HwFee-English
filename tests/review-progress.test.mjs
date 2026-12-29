@@ -23,13 +23,20 @@ function fixture(review, storage) {
   audio.play = () => { paused = false; audio.dispatchEvent(new w.Event('play')); return Promise.resolve(); };
   w.requestAnimationFrame = () => 1; w.cancelAnimationFrame = () => {};
   w.eval(identity); w.eval(progress); w.eval(activity); w.eval(savedState);
-  const method = server.slice(server.indexOf('static String injectNativeAudioHooks'), server.indexOf('static String injectActivityFixes'));
-  const literal = method.slice(method.indexOf('String hooks ='), method.indexOf('return html.replace'));
-  const hooks = [...literal.matchAll(/"(?:\\.|[^"\\])*"/g)].map(x => JSON.parse(x[0])).join('');
-  const marker = 'renderTop();renderSteps();renderStage();renderTicks();renderSide();renderCtl();renderTime();';
+  const readJavaStrings = expr => [...expr.matchAll(/"(?:\\.|[^"\\])*"/g)].map(m => JSON.parse(m[0])).join('');
+  const fieldBody = name => {
+    const m = new RegExp(`private static final String(?:\\[\\])? ${name} =([\\s\\S]*?);\\s*(?=private static|\\/\\*\\*|static )`).exec(server);
+    assert.ok(m, `missing LessonServer field ${name}`);
+    return m[1];
+  };
+  const parseArray = (body, syms) => [...body.matchAll(/"(?:\\.|[^"\\])*"|[A-Z_]+(?:\s*\+\s*[A-Z_]+)*/g)]
+    .map(m => m[0].startsWith('"') ? JSON.parse(m[0]) : m[0].split(/\s*\+\s*/).map(k => syms[k] ?? k).join(''));
+  const syms = { NATIVE_HOOKS: readJavaStrings(fieldBody('NATIVE_HOOKS')), NATIVE_HOOK_MARKER: readJavaStrings(fieldBody('NATIVE_HOOK_MARKER')) };
+  const targets = parseArray(fieldBody('NATIVE_AUDIO_TARGETS'), syms);
+  const replacements = parseArray(fieldBody('NATIVE_AUDIO_REPLACEMENTS'), syms);
+  assert.ok(targets.length > 1 && targets.length === replacements.length);
   let code = [...w.document.querySelectorAll('script')].find(s => !s.type && s.textContent.includes('function tick()')).textContent;
-  code = code.replace(marker, hooks + marker);
-  for (const x of method.matchAll(/\.replace\(("(?:\\.|[^"\\])*"),\s*("(?:\\.|[^"\\])*")\)/g)) code = code.replaceAll(JSON.parse(x[1]), JSON.parse(x[2]));
+  code = targets.reduce((out, t, i) => out.replaceAll(t, replacements[i]), code);
   code = code.replace(/\}\)\(\);\s*$/, 'window.inspectPlayer={st:st,goSeg:goSeg,setStep:setStep,save:save};})();');
   w.eval(code); w.eval(shim);
   audio.dispatchEvent(new w.Event('loadedmetadata'));

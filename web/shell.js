@@ -6,21 +6,75 @@ import { createUpdateController } from './app-update.mjs';
 hydrateIcons();
 
 const TAB_KEY = 'hwfee:lastTab';
+const FONT_KEY = 'hwfee:font';
+const READER_CACHE_KEYS = ['hwfee:vocab', 'hwfee:reader:last-successful', 'hwfee:reader:session-scope'];
 const state = { tab: 'listen' };
 const $ = (id) => document.getElementById(id);
+const setHidden = (el, hidden) => { if (el && el.hidden !== hidden) el.hidden = hidden; };
+const setClass = (el, cls, on) => { if (el && el.classList.contains(cls) !== on) el.classList.toggle(cls, on); };
+const setBadge = (el, text, ok = false) => { el.textContent = text; el.className = ok ? 'state is-ok' : 'state'; };
+const errMsg = (error) => String(error?.message ?? error);
+const setProp = (style, name, value) => {
+  if (value) {
+    if (style.getPropertyValue(name) !== value) style.setProperty(name, value);
+  } else if (style.getPropertyValue(name)) {
+    style.removeProperty(name);
+  }
+};
+const removeStorageKeys = (keys) => {
+  for (const key of keys) {
+    try { localStorage.removeItem(key); } catch {}
+  }
+};
+
+const SHANGHAI_TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+const SHANGHAI_DAY_FMT = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
 
 const app = $('app');
 const importBtn = $('importBtn');
 const listenFrame = $('listenFrame');
 const playerFrame = $('playerFrame');
 const readFrame = $('readFrame');
+const FRAMES = [listenFrame, playerFrame, readFrame];
 const toastEl = $('toast');
+const miniPlayerEl = $('miniPlayer');
+const miniTitleEl = $('miniTitle');
+const miniStateEl = $('miniState');
+const miniToggleEl = $('miniToggle');
+const miniProgressEl = $('miniProgress');
+const miniCoverEl = $('miniCover');
+const tabsNavEl = document.querySelector('.tabs');
+const paneEls = [...document.querySelectorAll('.pane')];
+const tabEls = [...document.querySelectorAll('.tab')];
+const tabGlyphs = tabEls.map((el) => el.querySelector('svg[data-base]'));
+const glider = document.querySelector('.glider');
+
+const forEachFrameDoc = (fn) => {
+  for (const frame of FRAMES) {
+    try {
+      const doc = frame.contentDocument;
+      if (doc) fn(doc);
+    } catch {}
+  }
+};
 
 let toastTimer = 0;
 let toastInProgress = false;
 let deferredToast = null;
 
 const TOAST_ICONS = { success: 'check-bold', error: 'exclamation-mark-bold', info: 'info-bold' };
+
+function dismissToast(runUndo = false) {
+  const fn = activeToastUndo;
+  activeToastUndo = null;
+  clearTimeout(toastTimer);
+  toastEl.classList.remove('is-on');
+  toastEl.hidden = true;
+  pushToast({ visible: false, seq: ++toastSeq });
+  if (runUndo && typeof fn === 'function') fn();
+}
 
 /** The prompt island: one message at a time, dropping in from the top like the Dynamic Island. */
 function toast(message, options = {}) {
@@ -41,12 +95,7 @@ function toast(message, options = {}) {
   if (typeof undo === 'function') {
     const action = document.createElement('button');
     action.type = 'button'; action.className = 'toast-action'; action.textContent = '撤销';
-    action.onclick = () => {
-      clearTimeout(toastTimer); toastEl.classList.remove('is-on'); toastEl.hidden = true;
-      activeToastUndo = null;
-      pushToast({ visible: false, seq: ++toastSeq });
-      undo();
-    };
+    action.onclick = () => dismissToast(true);
     children.push(action);
   }
   toastEl.replaceChildren(...children);
@@ -85,13 +134,30 @@ let bootMetricsDone = !tabBarApi;
 let bootAppearanceDone = false;
 let bootPaneReady = false;
 let nativeReadySent = false;
+
+const nativeChromeOn = () => Boolean(tabBarApi && !nativeChromeFailed
+  && document.documentElement.classList.contains('hwfee-native-chrome'));
+const callTabBar = (method, payload) => (
+  tabBarApi && !nativeChromeFailed && typeof tabBarApi[method] === 'function'
+    ? tabBarApi[method](payload) : null
+);
+
 function maybeMarkNativeReady() {
   if (nativeReadySent || !bootTabResolved || !bootMetricsDone || !bootAppearanceDone || !bootPaneReady) return;
   nativeReadySent = true;
   clearTimeout(bootReadyTimer);
-  const send = () => { tabBarApi?.markReady?.()?.catch?.(() => {}); };
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(send));
-  else send();
+  const send = () => {
+    try { document.documentElement.dataset.nativeReadyAt = String(Math.round(performance.now() * 100) / 100); } catch {}
+    tabBarApi?.markReady?.()?.catch?.(() => {});
+    scheduleReadFramePrewarm();
+  };
+  const waitFont = Boolean(document.getElementById('hwfee-custom-font')) && Boolean(document.fonts?.ready);
+  const flush = () => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(send));
+    else send();
+  };
+  if (waitFont) document.fonts.ready.then(flush, flush);
+  else flush();
 }
 const bootReadyTimer = setTimeout(() => {
   bootMetricsDone = true;
@@ -99,32 +165,62 @@ const bootReadyTimer = setTimeout(() => {
   bootPaneReady = true;
   maybeMarkNativeReady();
 }, 700);
-function pushToast(payload) {
-  if (tabBarApi && !nativeChromeFailed && typeof tabBarApi.setToast === 'function') {
-    tabBarApi.setToast(payload)?.catch?.(() => {});
+
+let readFramePrewarmScheduled = false;
+function ensureReadFrameLoaded() {
+  if (readFrame.getAttribute('src') || !readFrame.dataset.src) return;
+  try {
+    if (readFrame.contentWindow?.hwfeePrepareDaily || readFrame.contentDocument?.readyState === 'loading') return;
+  } catch {}
+  readFrame.src = readFrame.dataset.src;
+}
+function scheduleReadFramePrewarm() {
+  if (readFramePrewarmScheduled || readFrame.getAttribute('src') || !readFrame.dataset.src) return;
+  readFramePrewarmScheduled = true;
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(() => ensureReadFrameLoaded(), { timeout: 1500 });
+  } else {
+    setTimeout(ensureReadFrameLoaded, 900);
   }
 }
-function useNativeChrome(enabled) {
-  document.documentElement.classList.toggle('hwfee-native-chrome', enabled);
-  const tabs = document.querySelector('.tabs');
-  tabs.hidden = enabled;
-  tabs.style.display = enabled ? 'none' : '';
-  propagateReserve();
-  placeGlider();
+
+function pushToast(payload) {
+  callTabBar('setToast', payload)?.catch?.(() => {});
 }
 
+function useNativeChrome(enabled, { sync = true } = {}) {
+  setClass(document.documentElement, 'hwfee-native-chrome', enabled);
+  if (tabsNavEl) {
+    setHidden(tabsNavEl, enabled);
+    const display = enabled ? 'none' : '';
+    if (tabsNavEl.style.display !== display) tabsNavEl.style.display = display;
+  }
+  if (sync) propagateReserve();
+  if (!enabled) placeGlider();
+}
+
+let lastReaderChromeKey = '';
 window.hwfeeSetReaderChrome = (opts) => {
   if (!tabBarApi || nativeChromeFailed || typeof tabBarApi.setReaderChrome !== 'function') return;
-  tabBarApi.setReaderChrome({
+  const payload = {
     visible: Boolean(opts?.visible),
     canShrink: opts?.canShrink !== false,
     canGrow: opts?.canGrow !== false,
-  })?.catch(() => {});
+  };
+  const key = `${payload.visible ? 1 : 0}|${payload.canShrink ? 1 : 0}|${payload.canGrow ? 1 : 0}`;
+  if (key === lastReaderChromeKey) return;
+  lastReaderChromeKey = key;
+  tabBarApi.setReaderChrome(payload)?.catch(() => { lastReaderChromeKey = ''; });
 };
 
 function fallbackChrome() {
   nativeChromeFailed = true;
+  lastTabBarKey = '';
+  lastTabBarPromise = null;
+  lastReaderChromeKey = '';
+  lastMiniDomKey = '';
   useNativeChrome(false);
+  if (nowPlaying) updateMiniPlayer();
   // A bridge that applied a state but lost its reply must not leave duplicate bars.
   tabBarApi?.setState({ hidden: true }).catch(() => {});
   tabBarApi?.setReaderChrome?.({ visible: false })?.catch(() => {});
@@ -132,18 +228,24 @@ function fallbackChrome() {
   tabBarApi?.setToast?.({ visible: false })?.catch?.(() => {});
 }
 
+let lastNativeMetricsKey = '';
 function applyNativeMetrics(m) {
   if (nativeChromeFailed) return;
+  const key = `${m?.available ? 1 : 0}|${m?.reserve}|${m?.navInset}`;
+  if (key === lastNativeMetricsKey) return;
+  lastNativeMetricsKey = key;
   if (!m?.available) {
+    lastMiniDomKey = '';
     useNativeChrome(false);
+    if (nowPlaying) updateMiniPlayer();
     return;
   }
-  useNativeChrome(true);
+  useNativeChrome(true, { sync: false });
   const root = document.documentElement.style;
-  if (Number.isFinite(m?.reserve)) root.setProperty('--island-reserve', m.reserve + 'px');
+  if (Number.isFinite(m?.reserve)) setProp(root, '--island-reserve', m.reserve + 'px');
   // The WebView is only inset below the status bar, so pages that anchor to the
   // bottom (the lesson player's dock) need the gesture bar's height explicitly.
-  if (Number.isFinite(m?.navInset)) root.setProperty('--hwfee-nav-inset', m.navInset + 'px');
+  if (Number.isFinite(m?.navInset)) setProp(root, '--hwfee-nav-inset', m.navInset + 'px');
   propagateReserve();
 }
 
@@ -167,74 +269,197 @@ if (tabBarApi) {
     else if (action === 'close') $('miniClose')?.click();
   });
   tabBarApi.addListener('toastAction', ({ action }) => {
-    if (action === 'undo' && typeof activeToastUndo === 'function') {
-      const fn = activeToastUndo;
-      activeToastUndo = null;
-      clearTimeout(toastTimer);
-      toastEl.classList.remove('is-on');
-      toastEl.hidden = true;
-      pushToast({ visible: false, seq: ++toastSeq });
-      fn();
-    }
+    if (action === 'undo' && typeof activeToastUndo === 'function') dismissToast(true);
   });
+}
+
+const DEFAULT_FONTS = [
+  { id: 'system', label: '跟随系统', kind: 'generic', cssFamily: '', localName: '', url: '' },
+  { id: 'sans-serif', label: '系统无衬线', kind: 'generic', cssFamily: 'sans-serif', localName: '', url: '' },
+  { id: 'serif', label: '系统衬线', kind: 'generic', cssFamily: 'serif', localName: '', url: '' },
+  { id: 'sans-serif-condensed', label: '系统窄体', kind: 'generic', cssFamily: 'sans-serif-condensed, sans-serif', localName: '', url: '' },
+  { id: 'monospace', label: '系统等宽', kind: 'generic', cssFamily: 'monospace', localName: '', url: '' },
+];
+
+function readStoredFont() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(FONT_KEY) || 'null');
+    return parsed && typeof parsed.id === 'string' && parsed.id ? parsed : null;
+  } catch { return null; }
+}
+
+let availableFonts = [...DEFAULT_FONTS];
+let currentFont = readStoredFont() || DEFAULT_FONTS[0];
+let fontsLoaded = false;
+let fontRevision = 0;
+
+function fontStacksFor(font) {
+  if (!font || !font.id || font.id === 'system') return { ui: '', serif: '', css: '' };
+  if (font.kind === 'file' && font.url) {
+    const esc = String(font.localName || '').replace(/['"\\]/g, '');
+    const u = String(font.url).replace(/['"\\)]/g, '');
+    const css = `@font-face{font-family:'HwFeeSystemFont';src:${esc ? `local('${esc}'),` : ''}url('${u}');font-display:block;}`;
+    const stack = `'HwFeeSystemFont',${esc ? `"${esc}",` : ''}system-ui,-apple-system,sans-serif`;
+    return { ui: stack, serif: stack, css };
+  }
+  if (font.cssFamily) {
+    const ui = `${font.cssFamily},system-ui,-apple-system,sans-serif`;
+    const serif = font.id === 'serif' ? 'serif' : `${font.cssFamily},Georgia,serif`;
+    return { ui, serif, css: '' };
+  }
+  return { ui: '', serif: '', css: '' };
+}
+
+function applyDocumentFont(doc, stacks) {
+  if (!doc?.documentElement || !doc.head) return;
+  const root = doc.documentElement.style;
+  const { ui, serif, css } = stacks;
+  let styleEl = doc.getElementById('hwfee-custom-font');
+  if (css) {
+    if (!styleEl) {
+      styleEl = doc.createElement('style');
+      styleEl.id = 'hwfee-custom-font';
+      doc.head.appendChild(styleEl);
+    }
+    if (styleEl.textContent !== css) styleEl.textContent = css;
+  } else if (styleEl) {
+    styleEl.remove();
+  }
+  setProp(root, '--hwfee-font-ui', ui);
+  setProp(root, '--hwfee-font-serif', serif);
 }
 
 // CSS vars do not cross document boundaries — mirror the bar metrics onto each
 // iframe root so their padding rules see the native bar's footprint.
-const PROXIED_VARS = ['--island-reserve', '--hwfee-nav-inset'];
-
 function propagateReserve() {
   const root = document.documentElement.style;
-  for (const frame of [listenFrame, playerFrame, readFrame]) {
-    try {
-      const target = frame.contentDocument?.documentElement?.style;
-      if (!target) continue;
-      frame.contentDocument.documentElement.classList.toggle('hwfee-native-chrome',
-        document.documentElement.classList.contains('hwfee-native-chrome'));
-      for (const name of PROXIED_VARS) {
-        const value = root.getPropertyValue(name);
-        if (value) target.setProperty(name, value);
-      }
-    } catch {}
-  }
+  const native = document.documentElement.classList.contains('hwfee-native-chrome');
+  const reserve = root.getPropertyValue('--island-reserve');
+  const navInset = root.getPropertyValue('--hwfee-nav-inset');
+  const stacks = fontStacksFor(currentFont);
+  forEachFrameDoc((doc) => {
+    const el = doc.documentElement;
+    if (!el) return;
+    setClass(el, 'hwfee-native-chrome', native);
+    if (reserve) setProp(el.style, '--island-reserve', reserve);
+    if (navInset) setProp(el.style, '--hwfee-nav-inset', navInset);
+    applyDocumentFont(doc, stacks);
+  });
 }
 
+let lastTabBarKey = '';
+let lastTabBarPromise = null;
 async function pushTabBarState() {
   // The island collapses inside a lesson player, exactly like the import button: the
   // player owns the bottom of the screen. Going back brings both of them back.
   if (!tabBarApi || nativeChromeFailed) return;
+  const key = `${state.tab}|${app.classList.contains('is-immersive') ? 1 : 0}`;
+  if (key === lastTabBarKey && lastTabBarPromise) return lastTabBarPromise;
+  lastTabBarKey = key;
   let timer;
-  try {
-    await Promise.race([
-      tabBarApi.setState({ tab: state.tab, hidden: app.classList.contains('is-immersive') }),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chrome did not settle')), 2000); }),
-    ]);
-  } catch { fallbackChrome(); }
-  finally { clearTimeout(timer); }
+  const request = (async () => {
+    try {
+      const result = await Promise.race([
+        tabBarApi.setState({ tab: state.tab, hidden: app.classList.contains('is-immersive') }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Chrome did not settle')), 2000); }),
+      ]);
+      if (result && result.settled === false && lastTabBarKey === key) {
+        lastTabBarKey = '';
+        lastTabBarPromise = null;
+      }
+    } catch { fallbackChrome(); }
+    finally { clearTimeout(timer); }
+  })();
+  lastTabBarPromise = request;
+  return request;
+}
+
+// ------------------------------------------------------------------ listbox
+
+/** Shared disclosure listbox controller for the Model and Font selectors. */
+function createListbox({ head, list, onBeforeOpen } = {}) {
+  const setOpen = (open) => {
+    if (!head || !list) return;
+    if (open && list.hidden) onBeforeOpen?.();
+    list.hidden = !open;
+    head.setAttribute('aria-expanded', String(open));
+    head.classList.toggle('is-open', open);
+  };
+  const setSelected = (id) => {
+    if (!list) return;
+    for (const row of list.children) {
+      row.setAttribute('aria-selected', String(row.dataset.id === id));
+    }
+  };
+  const render = (items, selectedId, onPick) => {
+    if (!list) return;
+    list.replaceChildren();
+    for (const item of items) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'model-row' + (item.className ? ' ' + item.className : '');
+      row.dataset.id = item.id;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(item.id === selectedId));
+      const label = document.createElement('span');
+      label.className = 'm-name';
+      label.textContent = item.label;
+      if (item.fontFamily) label.style.fontFamily = item.fontFamily;
+      row.append(label);
+      if (item.sub) {
+        if (item.title) row.title = item.title;
+        const sub = document.createElement('span');
+        sub.className = item.subClass || 'm-id';
+        sub.textContent = item.sub;
+        row.append(sub);
+      }
+      const check = icon('check', 15);
+      check.classList.add('m-check');
+      row.append(check);
+      row.onclick = () => onPick(item);
+      list.append(row);
+    }
+  };
+  if (head && list) {
+    head.addEventListener('click', () => setOpen(list.hidden));
+    head.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !list.hidden) {
+        event.preventDefault();
+        setOpen(false);
+        head.focus();
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        setOpen(list.hidden);
+      }
+    });
+  }
+  return { setOpen, setSelected, render };
 }
 
 // ----------------------------------------------------------------------- tabs
 
-const glider = document.querySelector('.glider');
-
 /** The glass pill sits under whichever tab is selected. */
+let lastGliderWidth = '', lastGliderTransform = '';
 function placeGlider() {
-  const active = document.querySelector('.tab.is-active');
-  if (!glider || !active) return;
-  glider.style.width = active.offsetWidth + 'px';
+  if (!glider || tabsNavEl?.hidden || document.documentElement.classList.contains('hwfee-native-chrome')) return;
+  const active = tabEls.find((el) => el.classList.contains('is-active'));
+  if (!active) return;
+  const width = active.offsetWidth + 'px';
+  const transform = `translateX(${active.offsetLeft - 5}px)`;
   // .tabs has 5px of padding, which is also the glider's left offset.
-  glider.style.transform = `translateX(${active.offsetLeft - 5}px)`;
+  if (width !== lastGliderWidth) { lastGliderWidth = width; glider.style.width = width; }
+  if (transform !== lastGliderTransform) { lastGliderTransform = transform; glider.style.transform = transform; }
 }
 
 function showTab(name) {
-  const known = document.querySelector(`.pane[data-pane="${name}"]`);
-  if (!known) return;
+  if (!paneEls.some((el) => el.dataset.pane === name)) return;
 
   // The native tab bar is outside the reader iframe, so its taps do not reach
   // the card's document-level outside-tap handler.
   if (state.tab === 'read') {
     try { readFrame.contentWindow?.hwfeeDismissPopover?.(); } catch {}
   }
+  if (name === state.tab && bootTabResolved) return;
   if (state.tab === 'listen' && name !== 'listen') {
     // A pending frame load or chrome animation must not open a page after leaving this tab.
     ++playerNavigation;
@@ -247,19 +472,21 @@ function showTab(name) {
   state.tab = name;
   delete document.documentElement.dataset.bootTab;
 
-  for (const pane of document.querySelectorAll('.pane')) {
-    pane.classList.toggle('is-active', pane.dataset.pane === name);
-  }
-  for (const tab of document.querySelectorAll('.tab')) {
+  for (const pane of paneEls) setClass(pane, 'is-active', pane.dataset.pane === name);
+  for (let i = 0; i < tabEls.length; i++) {
+    const tab = tabEls[i];
     const on = tab.dataset.tab === name;
-    tab.classList.toggle('is-active', on);
-    const glyph = tab.querySelector('svg[data-base]');
+    setClass(tab, 'is-active', on);
+    const glyph = tabGlyphs[i];
     if (glyph) setIcon(glyph, glyph.dataset.base + (on ? '-fill' : ''));
     tab.setAttribute('aria-selected', String(on));
   }
-  importBtn.hidden = name !== 'listen';
+  setHidden(importBtn, name !== 'listen');
   if (name === 'settings') refreshSettings();
-  if (name === 'read') void readFrame.contentWindow?.hwfeePrepareDaily?.();
+  if (name === 'read') {
+    ensureReadFrameLoaded();
+    void readFrame.contentWindow?.hwfeePrepareDaily?.();
+  }
 
   if (name !== 'read') {
     window.hwfeeSetReaderChrome({ visible: false });
@@ -269,14 +496,14 @@ function showTab(name) {
 
   placeGlider();
   updateImmersive();
-  decorateLibrary();
-  try { localStorage.setItem(TAB_KEY, name); } catch {}
+  if (name === 'listen') decorateLibrary();
+  try { if (localStorage.getItem(TAB_KEY) !== name) localStorage.setItem(TAB_KEY, name); } catch {}
 }
 
 // The read iframe uses this to navigate between tabs.
 window.hwfeeShowTab = showTab;
 
-for (const tab of document.querySelectorAll('.tab')) {
+for (const tab of tabEls) {
   tab.addEventListener('click', () => showTab(tab.dataset.tab));
 }
 
@@ -285,20 +512,22 @@ if (document.fonts?.ready) document.fonts.ready.then(placeGlider);
 
 // --------------------------------------------------------------------- import
 
-function reloadLibrary() {
+function reloadFrame(frame, url) {
   try {
-    listenFrame.contentWindow.location.replace('/listen/library.html?t=' + Date.now());
+    frame.contentWindow.location.replace(url);
   } catch {
-    listenFrame.src = '/listen/library.html?t=' + Date.now();
+    frame.src = url;
   }
 }
+
+const reloadLibrary = () => reloadFrame(listenFrame, '/listen/library.html?t=' + Date.now());
 
 function invalidateImportedPlayer(imported) {
   if (!Array.isArray(imported) || !imported.includes(lessonDir(playerFrame.dataset.src))) return;
   // A replaced lesson has a new sentence timeline even when its URL is unchanged.
   // Keeping this iframe alive would keep using the old end times indefinitely.
   try {
-    playerFrame.contentDocument?.querySelector('audio')?.pause();
+    getPlayerAudio()?.pause();
     playerFrame.contentWindow?.__hwfeeFlushProgress?.();
   } catch {}
   closePlayer();
@@ -322,17 +551,20 @@ async function reconcileSavedImport(result, api) {
 }
 
 function reloadRead() {
-  try {
-    readFrame.contentWindow.location.replace('/read/index.html?t=' + Date.now());
-  } catch {
-    readFrame.src = '/read/index.html?t=' + Date.now();
+  const url = (readFrame.dataset.src || '/read/index.html') + '?t=' + Date.now();
+  if (!readFrame.getAttribute('src') && readFrame.dataset.src) {
+    readFrame.src = url;
+    return;
   }
+  reloadFrame(readFrame, url);
 }
 
-function clearReaderSessionCache() {
-  for (const key of ['hwfee:vocab', 'hwfee:reader:last-successful', 'hwfee:reader:session-scope']) {
-    try { localStorage.removeItem(key); } catch {}
-  }
+const clearReaderSessionCache = () => removeStorageKeys(READER_CACHE_KEYS);
+
+function handleImportError(error) {
+  const message = errMsg(error);
+  if (/cancel|取消/.test(message)) toast('已取消导入');
+  else toast('导入失败', { kind: 'error', detail: message });
 }
 
 async function finishImport(result, api) {
@@ -362,12 +594,9 @@ async function importLessons() {
   tabBarApi?.setState({ importBusy: true }).catch(() => {});
   toast('正在导入课程', { kind: 'progress', detail: '课程多的时候要等一会儿' });
   try {
-    const result = await api.importZip();
-    await finishImport(result, api);
+    await finishImport(await api.importZip(), api);
   } catch (error) {
-    const message = String(error?.message ?? error);
-    if (message.includes('cancel') || message.includes('取消')) toast('已取消导入');
-    else toast('导入失败', { kind: 'error', detail: message });
+    handleImportError(error);
   } finally {
     importBtn.classList.remove('is-busy');
     importBtn.disabled = false;
@@ -386,9 +615,7 @@ async function consumeShared() {
     window.hwfeeLastImport = result;
     await finishImport(result, api);
   } catch (error) {
-    const message = String(error?.message ?? error);
-    if (message.includes('cancel') || message.includes('取消')) toast('已取消导入');
-    else toast('导入失败', { kind: 'error', detail: message });
+    handleImportError(error);
   }
 }
 
@@ -402,10 +629,9 @@ setTimeout(consumeShared, 1200);
 // turns into a pause glyph, and reopening the card returns to the same player document.
 let nowPlaying = null; // { dir, title }
 
-const PLAY_GLYPH = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">'
-  + '<path d="M8.2 5.6v12.8a1.2 1.2 0 0 0 1.84 1.02l10.1-6.4a1.2 1.2 0 0 0 0-2.04l-10.1-6.4A1.2 1.2 0 0 0 8.2 5.6z"/></svg>';
-const PAUSE_GLYPH = '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">'
-  + '<rect x="6" y="4.8" width="4.3" height="14.4" rx="1.5"/><rect x="13.7" y="4.8" width="4.3" height="14.4" rx="1.5"/></svg>';
+const glyphSvg = (body) => `<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">${body}</svg>`;
+const PLAY_GLYPH = glyphSvg('<path d="M8.2 5.6v12.8a1.2 1.2 0 0 0 1.84 1.02l10.1-6.4a1.2 1.2 0 0 0 0-2.04l-10.1-6.4A1.2 1.2 0 0 0 8.2 5.6z"/>');
+const PAUSE_GLYPH = glyphSvg('<rect x="6" y="4.8" width="4.3" height="14.4" rx="1.5"/><rect x="13.7" y="4.8" width="4.3" height="14.4" rx="1.5"/>');
 
 function lessonDir(href) {
   try {
@@ -414,9 +640,18 @@ function lessonDir(href) {
   } catch { return ''; }
 }
 
+let cachedPlayerAudio = null;
+function getPlayerAudio() {
+  try {
+    if (cachedPlayerAudio && cachedPlayerAudio.isConnected) return cachedPlayerAudio;
+    cachedPlayerAudio = playerFrame.contentDocument?.querySelector('audio') || null;
+  } catch { cachedPlayerAudio = null; }
+  return cachedPlayerAudio;
+}
+
 function playerPlaying() {
   try {
-    const audio = playerFrame.contentDocument?.querySelector('audio');
+    const audio = getPlayerAudio();
     return Boolean(audio) && !audio.paused;
   } catch { return false; }
 }
@@ -424,7 +659,7 @@ function playerPlaying() {
 function togglePlayer() {
   if (playerFrame.dataset.savedClip === '1') { openLesson(playerFrame.dataset.src); return; }
   try {
-    const audio = playerFrame.contentDocument?.querySelector('audio');
+    const audio = getPlayerAudio();
     if (!audio) return;
     if (audio.paused) audio.play().catch(() => {});
     else audio.pause();
@@ -434,58 +669,75 @@ function togglePlayer() {
 
 let miniDismissed = false;
 let listenHeroScrolledPast = false;
+let lastMiniPushKey = '';
+let lastMiniDomKey = '';
+let lastDecorateKey = '';
+let lastDecoratedDoc = null;
+let lastDecoratedGo = null;
 
 function pushMiniPlayer(payload) {
-  if (tabBarApi && !nativeChromeFailed && typeof tabBarApi.setMiniPlayer === 'function') {
-    tabBarApi.setMiniPlayer(payload)?.catch?.(() => {});
-  }
+  const key = payload.visible
+    ? `1|${payload.title}|${payload.subtitle}|${payload.playing ? 1 : 0}|${payload.artwork}|${Math.round(payload.progress * 200)}`
+    : '0';
+  if (key === lastMiniPushKey) return;
+  lastMiniPushKey = key;
+  callTabBar('setMiniPlayer', payload)?.catch?.(() => {});
 }
 
 function updateMiniPlayer() {
-  const bar = $('miniPlayer');
   const visible = Boolean(nowPlaying?.dir) && !miniDismissed && !app.classList.contains('is-immersive')
     && playerFrame.dataset.savedClip !== '1' && (state.tab !== 'listen' || listenHeroScrolledPast);
-  bar.hidden = !visible;
+  setHidden(miniPlayerEl, !visible);
   if (!nowPlaying) {
+    lastMiniDomKey = '';
     pushMiniPlayer({
       visible: false, title: '精听', subtitle: '', playing: false, progress: 0, coverLetter: 'E', artwork: '',
     });
     return;
   }
-  $('miniTitle').textContent = nowPlaying.title || '精听';
+  const title = nowPlaying.title || '精听';
   const stage = ['盲听', '精听', '对照', '再盲听'][nowPlaying.step];
-  $('miniState').textContent = `第 ${nowPlaying.segment || 1} 段${stage ? ' · ' + stage : ''} · 点按返回播放器`;
+  const subtitle = `第 ${nowPlaying.segment || 1} 段${stage ? ' · ' + stage : ''} · 点按返回播放器`;
   const playing = playerFrame.dataset.review !== '1' && playerPlaying();
-  const toggle = $('miniToggle');
-  const glyphState = playing ? 'pause' : 'play';
-  if (toggle.dataset.glyph !== glyphState) {
-    toggle.innerHTML = playing ? PAUSE_GLYPH : PLAY_GLYPH;
-    toggle.dataset.glyph = glyphState;
-  }
-  toggle.setAttribute('aria-label', playing ? '暂停' : '播放');
   const duration = Number(nowPlaying.duration) || 0;
   const position = Number(nowPlaying.position) || 0;
   const progress = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
-  $('miniProgress').style.width = (duration > 0 ? Math.min(100, Math.max(0, position / duration * 100)) : 0) + '%';
-  const cover = $('miniCover');
   const artwork = nowPlaying.artwork || '';
-  if (cover.dataset.artwork !== artwork) {
-    cover.dataset.artwork = artwork;
-    cover.replaceChildren();
-    if (artwork) {
-      const image = document.createElement('img'); image.src = artwork; image.alt = '';
-      image.onerror = () => { cover.dataset.artwork = ''; cover.textContent = (nowPlaying.title || 'E').trim()[0] || 'E'; };
-      cover.append(image);
-    } else cover.textContent = (nowPlaying.title || 'E').trim()[0] || 'E';
+  const domKey = `${title}|${subtitle}|${playing ? 1 : 0}|${artwork}|${(progress * 100).toFixed(2)}`;
+  if (domKey !== lastMiniDomKey) {
+    lastMiniDomKey = domKey;
+    if (miniTitleEl.textContent !== title) miniTitleEl.textContent = title;
+    if (miniStateEl.textContent !== subtitle) miniStateEl.textContent = subtitle;
+    const glyphState = playing ? 'pause' : 'play';
+    if (miniToggleEl.dataset.glyph !== glyphState) {
+      miniToggleEl.innerHTML = playing ? PAUSE_GLYPH : PLAY_GLYPH;
+      miniToggleEl.dataset.glyph = glyphState;
+    }
+    const ariaLabel = playing ? '暂停' : '播放';
+    if (miniToggleEl.getAttribute('aria-label') !== ariaLabel) miniToggleEl.setAttribute('aria-label', ariaLabel);
+    const widthStr = (progress * 100) + '%';
+    if (miniProgressEl.style.width !== widthStr) miniProgressEl.style.width = widthStr;
+    // Skip decoding fallback cover artwork when the native Compose mini-player owns display.
+    if (!nativeChromeOn() && miniCoverEl.dataset.artwork !== artwork) {
+      miniCoverEl.dataset.artwork = artwork;
+      miniCoverEl.replaceChildren();
+      if (artwork) {
+        const image = document.createElement('img'); image.src = artwork; image.alt = '';
+        image.onerror = () => { miniCoverEl.dataset.artwork = ''; miniCoverEl.textContent = title.trim()[0] || 'E'; };
+        miniCoverEl.append(image);
+      } else {
+        miniCoverEl.textContent = title.trim()[0] || 'E';
+      }
+    }
   }
   pushMiniPlayer({
     visible,
-    title: nowPlaying?.title || '精听',
-    subtitle: $('miniState').textContent || '',
-    playing: Boolean(nowPlaying) && playerFrame.dataset.review !== '1' && playerPlaying(),
+    title,
+    subtitle,
+    playing,
     progress,
-    coverLetter: (nowPlaying?.title || 'E').trim()[0] || 'E',
-    artwork: nowPlaying?.artwork || '',
+    coverLetter: title.trim()[0] || 'E',
+    artwork,
   });
 }
 
@@ -495,7 +747,7 @@ $('miniOpen').addEventListener('click', () => {
   // The lesson document is still loaded; reveal it before switching tabs so the
   // library never flashes between the mini bar and the player.
   let hasPlayer = false;
-  try { hasPlayer = Boolean(playerFrame.contentDocument?.querySelector('audio')); } catch {}
+  try { hasPlayer = Boolean(getPlayerAudio()); } catch {}
   if (hasPlayer) {
     playerFrame.hidden = false;
     listenFrame.hidden = true;
@@ -517,23 +769,30 @@ $('miniClose').addEventListener('click', () => {
 function decorateLibrary() {
   const doc = listenFrame.contentDocument;
   if (!doc) return;
-  try { listenFrame.contentWindow?.hwfeeUpdateLibrary?.(nowPlaying && playerFrame.dataset.review !== '1' ? {
-    ...nowPlaying, playing: playerPlaying(),
-  } : null); } catch {}
-  if (!nowPlaying) return;
   const playing = playerPlaying();
+  const review = playerFrame.dataset.review === '1';
+  try { listenFrame.contentWindow?.hwfeeUpdateLibrary?.(nowPlaying && !review ? {
+    ...nowPlaying, playing,
+  } : null); } catch {}
+  if (!nowPlaying) { lastDecorateKey = ''; lastDecoratedDoc = doc; lastDecoratedGo = null; return; }
+  const key = `${nowPlaying.dir || ''}|${playing ? 1 : 0}|${review ? 1 : 0}`;
+  if (doc === lastDecoratedDoc && key === lastDecorateKey && lastDecoratedGo?.isConnected) return;
+  let firstGo = null;
   for (const link of doc.querySelectorAll('a[href*="player.html"]')) {
-    const active = playerFrame.dataset.review !== '1' && lessonDir(link.getAttribute('href')) === nowPlaying.dir;
-    link.classList.toggle('is-playing', active);
+    const active = !review && lessonDir(link.getAttribute('href')) === nowPlaying.dir;
+    setClass(link, 'is-playing', active);
     const circle = link.querySelector('.go');
-    if (circle) {
-      const glyphState = active && playing ? 'pause' : 'play';
-      if (circle.dataset.hwfeeGlyph !== glyphState) {
-        circle.innerHTML = glyphState === 'pause' ? PAUSE_GLYPH : PLAY_GLYPH;
-        circle.dataset.hwfeeGlyph = glyphState;
-      }
+    if (!circle) continue;
+    if (!firstGo) firstGo = circle;
+    const glyphState = active && playing ? 'pause' : 'play';
+    if (circle.dataset.hwfeeGlyph !== glyphState) {
+      circle.innerHTML = glyphState === 'pause' ? PAUSE_GLYPH : PLAY_GLYPH;
+      circle.dataset.hwfeeGlyph = glyphState;
     }
   }
+  lastDecoratedDoc = doc;
+  lastDecorateKey = key;
+  lastDecoratedGo = firstGo;
 }
 
 async function showPlayer() {
@@ -563,7 +822,6 @@ function playPendingSavedSentence() {
   pendingSavedSentence = null;
   playerFrame.contentWindow?.__hwfeeOpenSentence?.(item);
 }
-
 
 function waitForPlayer() {
   clearTimeout(playerReadyTimer);
@@ -604,12 +862,12 @@ function openLesson(href, savedSentence = null) {
   // Same lesson: keep the document and its audio, just bring it back to the front.
   if (nowPlaying && dir && dir === nowPlaying.dir && review === wasReview && playerFrame.dataset.savedClip !== '1') {
     if (playerReady && lessonDir(playerFrame.contentWindow.location.href) === dir
-        && playerFrame.contentDocument?.querySelector('audio')) { void showPlayer().then(() => { if (!playerFrame.hidden) playPendingSavedSentence(); }); }
+        && getPlayerAudio()) { void showPlayer().then(() => { if (!playerFrame.hidden) playPendingSavedSentence(); }); }
     else { showPlayerWhenLoaded = true; updateImmersive(); waitForPlayer(); }
     return;
   }
   try {
-    playerFrame.contentDocument?.querySelector('audio')?.pause();
+    getPlayerAudio()?.pause();
     playerFrame.contentWindow?.__hwfeeFlushProgress?.();
   } catch {}
   delete playerFrame.dataset.savedClip;
@@ -681,9 +939,7 @@ window.hwfeeRemoveLesson = async lesson => {
     invalidateImportedPlayer([lesson.id]);
     const library = JSON.parse((await api.list()).data);
     await window.__hwfeeSavedState?.reconcile(library.lessons || []);
-    for (const key of [`cherina-lesson:${lesson.id}`, ...(lesson.legacyIds || []).map(id => `cherina-lesson:${id}`)]) {
-      try { localStorage.removeItem(key); } catch {}
-    }
+    removeStorageKeys([`cherina-lesson:${lesson.id}`, ...(lesson.legacyIds || []).map(id => `cherina-lesson:${id}`)]);
     reloadLibrary();
     toast('已删除课程', { kind: 'success' });
     return true;
@@ -701,7 +957,7 @@ window.hwfeeClosePlayer = closePlayer;
 window.hwfeeSavedChanged = () => { try { listenFrame.contentWindow?.hwfeeRefreshSaved?.(); } catch {} };
 window.hwfeeBeforeSavedClip = () => {
   try {
-    playerFrame.contentDocument?.querySelector('audio')?.pause();
+    getPlayerAudio()?.pause();
     playerFrame.contentWindow?.__hwfeeFlushProgress?.();
     playerFrame.dataset.savedClip = '1';
   } catch {}
@@ -748,7 +1004,7 @@ function wireListenFrame() {
         const isHere = playerFrame.dataset.review !== '1' && nowPlaying && lessonDir(link.getAttribute('href')) === nowPlaying.dir;
         // The round button is the transport for the lesson that is open: tap pauses,
         // the card around it is still the way back into the player.
-        if (circle && isHere && playerFrame.contentDocument?.querySelector('audio')) {
+        if (circle && isHere && getPlayerAudio()) {
           togglePlayer();
           return;
         }
@@ -769,7 +1025,7 @@ if (['interactive', 'complete'].includes(listenFrame.contentDocument?.readyState
 window.hwfeePlayerReady = (source) => {
   if (source !== playerFrame.contentWindow || playerReady) return;
   if (!nowPlaying || lessonDir(source.location.href) !== nowPlaying.dir) return;
-  if (!playerFrame.contentDocument?.querySelector('audio')) return;
+  if (!getPlayerAudio()) return;
   playerReady = true;
   clearTimeout(playerReadyTimer);
   propagateReserve();
@@ -782,25 +1038,21 @@ window.hwfeePlayerReady = (source) => {
   }
   decorateLibrary();
 };
-playerFrame.addEventListener('load', () => window.hwfeePlayerReady(playerFrame.contentWindow));
-
-window.hwfeeReadReady = (source) => {
-  if (source !== readFrame.contentWindow) return;
-  propagateReserve();
-  if (bootTabResolved) syncAppearanceDocuments();
-  if (bootTabResolved && state.tab === 'read') {
-    bootPaneReady = true;
-    maybeMarkNativeReady();
-  }
-};
-readFrame.addEventListener('load', () => {
-  propagateReserve();
-  if (bootTabResolved) syncAppearanceDocuments();
-  if (bootTabResolved && state.tab === 'read') {
-    bootPaneReady = true;
-    maybeMarkNativeReady();
-  }
+playerFrame.addEventListener('load', () => {
+  cachedPlayerAudio = null;
+  window.hwfeePlayerReady(playerFrame.contentWindow);
 });
+
+function onReadFrameReady() {
+  propagateReserve();
+  if (bootTabResolved) syncAppearanceDocuments();
+  if (bootTabResolved && state.tab === 'read') {
+    bootPaneReady = true;
+    maybeMarkNativeReady();
+  }
+}
+window.hwfeeReadReady = (source) => { if (source === readFrame.contentWindow) onReadFrameReady(); };
+readFrame.addEventListener('load', onReadFrameReady);
 
 // Android back: the native layer calls this before finishing the activity.
 // true = handled; false = let the system background the task.
@@ -837,10 +1089,9 @@ function lessonPageOpen() {
 }
 
 function updateImmersive() {
-  const page = lessonPageOpen();
   // A player and a handout both own the bottom of the screen. One class drives both the
   // island and the import button, from one state change, so they cannot drift apart.
-  app.classList.toggle('is-immersive', page !== '');
+  setClass(app, 'is-immersive', lessonPageOpen() !== '');
   updateMiniPlayer();
   return pushTabBarState();
 }
@@ -895,78 +1146,42 @@ function presetsFor(base) {
   } catch { return []; }
 }
 
-function selectedModel() {
-  return $('llmModel').value.trim();
-}
+const selectedModel = () => $('llmModel').value.trim();
+
+const modelPicker = createListbox({ head: $('llmModelHead'), list: $('llmModelList') });
 
 function renderModelOptions(models, selected) {
-  const list = $('llmModelList');
-  list.replaceChildren();
-  const found = models.some(model => model.id === selected);
-  const nameFor = (id) => id === ''
+  const found = models.some((model) => model.id === selected);
+  const nameFor = (id) => (id === ''
     ? '手动输入模型 ID'
-    : (models.find(model => model.id === id)?.name || id);
-  const makeRow = (id, name, sub) => {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'model-row' + (id ? '' : ' is-manual');
-    row.dataset.id = id;
-    row.setAttribute('role', 'option');
-    row.setAttribute('aria-selected', 'false');
-    const label = document.createElement('span');
-    label.className = 'm-name';
-    label.textContent = name;
-    row.append(label);
-    if (sub) {
-      row.title = sub;
-      const detail = document.createElement('span');
-      detail.className = 'm-id';
-      detail.textContent = sub;
-      row.append(detail);
-    }
-    const check = icon('check', 15);
-    check.classList.add('m-check');
-    row.append(check);
-    row.onclick = () => pick(id, { focus: true });
-    return row;
-  };
-  for (const model of models) {
-    list.append(makeRow(model.id, model.name,
-      model.name === model.id ? '' : model.id));
-  }
-  list.append(makeRow('', '手动输入模型 ID'));
-
-  function pick(id, { focus = false } = {}) {
-    for (const row of list.children) {
-      row.setAttribute('aria-selected', String(row.dataset.id === id));
-    }
+    : (models.find((model) => model.id === id)?.name || id));
+  const pick = (id, { focus = false } = {}) => {
+    modelPicker.setSelected(id);
     $('llmModel').value = id;
     $('llmModelCurrent').textContent = nameFor(id);
     $('llmManualField').hidden = Boolean(id);
     if (focus) {
-      list.hidden = true;
-      $('llmModelHead').classList.remove('is-open');
-      $('llmModelHead').setAttribute('aria-expanded', 'false');
+      modelPicker.setOpen(false);
       if (!id) $('llmModel').focus();
     }
-  }
+  };
+  const items = [
+    ...models.map((model) => ({
+      id: model.id,
+      label: model.name,
+      sub: model.name === model.id ? '' : model.id,
+      subClass: 'm-id',
+      title: model.name === model.id ? '' : model.id,
+    })),
+    { id: '', label: '手动输入模型 ID', className: 'is-manual' },
+  ];
+  modelPicker.render(items, found ? selected : '', (item) => pick(item.id, { focus: true }));
   pick(found ? selected : '');
   $('llmModel').value = selected || '';
   if (!found) $('llmModelCurrent').textContent = selected || '未选择';
   $('llmManualField').hidden = found;
 }
 
-$('llmModelHead').addEventListener('click', () => {
-  const list = $('llmModelList');
-  list.hidden = !list.hidden;
-  $('llmModelHead').setAttribute('aria-expanded', String(!list.hidden));
-  $('llmModelHead').classList.toggle('is-open', !list.hidden);
-});
-$('llmModelHead').addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter' && event.key !== ' ') return;
-  event.preventDefault();
-  $('llmModelHead').click();
-});
 $('llmModelRefresh').addEventListener('click', () => void saveLlmConfig({ refreshModels: true }));
 
 async function refreshModelList() {
@@ -991,7 +1206,7 @@ async function refreshModelList() {
       hint.textContent = '请先保存修改的密钥和接口地址';
       return;
     }
-    const models = Array.isArray(result?.models) ? result.models.filter(model =>
+    const models = Array.isArray(result?.models) ? result.models.filter((model) =>
       model && typeof model.id === 'string' && model.id.trim() && typeof model.name === 'string') : [];
     modelCache = { base: requestedBase, models };
     renderModelOptions(models, selectedModel());
@@ -1005,30 +1220,26 @@ async function refreshModelList() {
   }
 }
 
-
-
 async function refreshShanbayState() {
   const el = $('shanbayState');
   const api = plugins()?.Shanbay;
-  if (!api) { el.textContent = '仅 app 内可用'; el.className = 'state'; return; }
+  if (!api) { setBadge(el, '仅 app 内可用'); return; }
   try {
     const { has } = await api.hasCookie();
-    el.textContent = has ? '已连接' : '未连接';
-    el.className = 'state ' + (has ? 'is-ok' : '');
+    setBadge(el, has ? '已连接' : '未连接', has);
     $('shanbayLogin').textContent = has ? '重新登录' : '网页登录';
     $('shanbayLogin').classList.toggle('is-primary', !has);
     $('shanbayClear').disabled = !has;
     $('shanbayClear').hidden = !has;
   } catch (error) {
-    el.textContent = '状态读取失败：' + error.message;
-    el.className = 'state';
+    setBadge(el, '状态读取失败：' + error.message);
   }
 }
 
 async function refreshLlmState() {
   const el = $('llmState');
   const api = plugins()?.Llm;
-  if (!api) { el.textContent = '仅 app 内可用'; el.className = 'state'; return; }
+  if (!api) { setBadge(el, '仅 app 内可用'); return; }
   try {
     const config = await api.getConfig();
     const previous = llmConfig;
@@ -1038,13 +1249,14 @@ async function refreshLlmState() {
     llmConfig = config;
     $('autoTranslate').checked = Boolean(config.autoTranslate);
     $('autoTranslate').disabled = typeof api.setPreferences !== 'function';
-    el.textContent = config.hasShanbay ? '扇贝优先' : config.has ? '个人 API' : '未配置';
-    el.className = 'state ' + ((config.canTranslate ?? config.has) ? 'is-ok' : '');
-    const selected = (modelCache?.base === config.baseUrl ? modelCache.models : presetsFor(config.baseUrl))?.find(m => m.id === config.model);
+    setBadge(el, config.hasShanbay ? '扇贝优先' : config.has ? '个人 API' : '未配置',
+      Boolean(config.canTranslate ?? config.has));
+    const selected = (modelCache?.base === config.baseUrl ? modelCache.models : presetsFor(config.baseUrl))
+      ?.find((m) => m.id === config.model);
     $('apiModelName').textContent = config.has ? (selected?.name || config.model || '已配置') : '未配置';
     $('llmClear').hidden = !config.has;
     $('llmKey').classList.toggle('has-saved-key', Boolean(config.has));
-    $('llmKey').placeholder = config.has ? '●●●●●●●●●●●●' : 'sk-…';
+    $('llmKey').placeholder = config.has ? '••••••••••••' : 'sk-…';
     if (!preserveDraft) {
       $('llmBase').value = config.baseUrl || '';
       const cached = modelCache?.base === config.baseUrl ? modelCache.models : null;
@@ -1053,8 +1265,7 @@ async function refreshLlmState() {
       if (config.has && !cached) void refreshModelList();
     }
   } catch (error) {
-    el.textContent = '状态读取失败：' + error.message;
-    el.className = 'state';
+    setBadge(el, '状态读取失败：' + error.message);
   }
 }
 
@@ -1063,6 +1274,7 @@ const updateController = createUpdateController({ api: plugins()?.AppUpdate ?? n
 function refreshSettings() {
   refreshShanbayState();
   refreshLlmState();
+  if (!fontsLoaded) void loadFonts();
   void refreshUsage();
   void updateController.open();
 }
@@ -1082,36 +1294,25 @@ function invalidateUsage() {
 }
 
 const CURRENCY_MARK = { CNY: '¥', USD: '$' };
-const moneyText = (info) =>
-  `${CURRENCY_MARK[info.currency] ?? info.currency + ' '}${info.totalBalance}`;
-const compactNum = (n) => n == null ? '—'
-  : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n);
+const moneyText = (info) => `${CURRENCY_MARK[info.currency] ?? info.currency + ' '}${info.totalBalance}`;
+const compactNum = (n) => (n == null ? '—' : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k' : String(n));
+const fmtTime = (ms) => { try { return SHANGHAI_TIME_FMT.format(new Date(ms)); } catch { return ''; } };
 
-function fmtTime(ms) {
-  try {
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
-    }).format(new Date(ms));
-  } catch { return ''; }
-}
-
-function balanceErrorText(error) {
-  const byCode = {
-    NO_API_KEY: '保存 API Key 后可查询余额',
-    UNSUPPORTED_PROVIDER: '仅 DeepSeek 官方端点支持余额查询',
-    NO_BRIDGE: '余额查询需要新版 App',
-    CONFIG_CHANGED: '配置已变更，请重新读取',
-  };
-  return byCode[error?.code] ?? '查询失败：' + (error?.message ?? error);
-}
+const BALANCE_ERRORS = {
+  NO_API_KEY: '保存 API Key 后可查询余额',
+  UNSUPPORTED_PROVIDER: '仅 DeepSeek 官方端点支持余额查询',
+  NO_BRIDGE: '余额查询需要新版 App',
+  CONFIG_CHANGED: '配置已变更，请重新读取',
+};
+const balanceErrorText = (error) => BALANCE_ERRORS[error?.code] ?? '查询失败：' + errMsg(error);
 
 function quotaResetText(value) {
   if (!value) return '账号共享额度';
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return String(value);
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(date);
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
-  const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(Date.now() + 86400000));
+  const day = SHANGHAI_DAY_FMT.format(date);
+  const today = SHANGHAI_DAY_FMT.format(new Date());
+  const tomorrow = SHANGHAI_DAY_FMT.format(new Date(Date.now() + 86400000));
   const prefix = day === today ? '今日' : day === tomorrow ? '明日' : `${Number(day.slice(5, 7))}月${Number(day.slice(8))}日`;
   return `${prefix} ${fmtTime(date.getTime())} 重置`;
 }
@@ -1138,8 +1339,7 @@ function renderUsage({ usageError = null, balanceError = null, quotaError = null
     $('usageQuotaSub').textContent = quotaResetText(sb.quotaResetAt);
   }
   if (usageError && !quotaError) $('usageQuotaSub').textContent = '读取失败：' + usageError.message + ' · 已保留上次记录';
-  if (quotaError) $('usageQuotaSub').textContent = '查询失败：' + quotaError.message
-    + (quota == null ? '' : ' · 已保留旧值');
+  if (quotaError) $('usageQuotaSub').textContent = '查询失败：' + quotaError.message + (quota == null ? '' : ' · 已保留旧值');
 
   const b = balanceSnapshot;
   const infos = Array.isArray(b?.balanceInfos) ? b.balanceInfos : [];
@@ -1149,8 +1349,7 @@ function renderUsage({ usageError = null, balanceError = null, quotaError = null
       $('usageBalanceComp').textContent = balanceError ? balanceErrorText(balanceError) : '读取中…';
     } else {
       // Keep the stale amount; just annotate it.
-      $('usageBalanceComp').textContent = balanceErrorText(balanceError)
-        + ` · 上方为 ${fmtTime(b.observedAt)} 的旧值`;
+      $('usageBalanceComp').textContent = balanceErrorText(balanceError) + ` · 上方为 ${fmtTime(b.observedAt)} 的旧值`;
     }
   } else {
     $('usageBalanceVal').textContent = infos.length ? infos.map(moneyText).join(' · ') : '—';
@@ -1167,12 +1366,11 @@ function renderUsage({ usageError = null, balanceError = null, quotaError = null
     $('usageBalanceComp').textContent = parts.join(' · ');
   }
 
-  for (const [name, value] of [['usageQuotaTime', sb?.usageAt]]) {
-    const time = $(name);
-    time.hidden = value == null;
-    time.textContent = value == null ? '' : `${fmtTime(value)} 更新`;
-    time.title = value == null ? '' : new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
-  }
+  const time = $('usageQuotaTime');
+  const usageAt = sb?.usageAt;
+  time.hidden = usageAt == null;
+  time.textContent = usageAt == null ? '' : `${fmtTime(usageAt)} 更新`;
+  time.title = usageAt == null ? '' : new Date(usageAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
 
   const t = u?.llm?.stats;
   if (u && u.llm?.configured === false) {
@@ -1234,11 +1432,10 @@ async function refreshUsage({ force = false } = {}) {
     if (q.status === 'fulfilled' && q.value) {
       // The quota reply carries only the percentage; keep the request/cache counters
       // the usage snapshot already reported for this account.
-      usageSnapshot = { ...(usageSnapshot ?? {}),
-        shanbay: { ...(usageSnapshot?.shanbay ?? {}), ...q.value } };
+      usageSnapshot = { ...(usageSnapshot ?? {}), shanbay: { ...(usageSnapshot?.shanbay ?? {}), ...q.value } };
     }
-    if (q.status === 'rejected' && q.reason?.code === 'CONFIG_CHANGED') {
-      if (usageSnapshot) usageSnapshot = { ...usageSnapshot, shanbay: null };
+    if (q.status === 'rejected' && q.reason?.code === 'CONFIG_CHANGED' && usageSnapshot) {
+      usageSnapshot = { ...usageSnapshot, shanbay: null };
     }
     if (b.status === 'fulfilled' && b.value) balanceSnapshot = b.value;
     if (b.status === 'rejected' && b.reason?.code === 'CONFIG_CHANGED') balanceSnapshot = null;
@@ -1304,7 +1501,7 @@ const appearanceMedia = new WeakMap();
 function applyDocumentAppearance(doc, dark) {
   if (!doc?.documentElement) return;
   doc.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-  const visit = rules => {
+  const visit = (rules) => {
     for (const rule of rules) {
       if (rule.media) {
         const original = appearanceMedia.get(rule) || rule.media.mediaText;
@@ -1324,12 +1521,18 @@ function applyDocumentAppearance(doc, dark) {
 
 function syncAppearanceDocuments() {
   applyDocumentAppearance(document, appearanceSnapshot.dark);
-  for (const frame of [listenFrame, readFrame, playerFrame]) {
-    try { applyDocumentAppearance(frame.contentDocument, appearanceSnapshot.dark); } catch {}
-  }
+  forEachFrameDoc((doc) => applyDocumentAppearance(doc, appearanceSnapshot.dark));
 }
-for (const frame of [listenFrame, readFrame, playerFrame]) frame.addEventListener('load', syncAppearanceDocuments);
-window.addEventListener('load', syncAppearanceDocuments);
+
+function syncFontDocuments() {
+  const stacks = fontStacksFor(currentFont);
+  applyDocumentFont(document, stacks);
+  forEachFrameDoc((doc) => applyDocumentFont(doc, stacks));
+}
+
+const syncAllDocuments = () => { syncAppearanceDocuments(); syncFontDocuments(); };
+for (const frame of FRAMES) frame.addEventListener('load', syncAllDocuments);
+window.addEventListener('load', syncAllDocuments);
 
 function paintAppearanceSeg(mode) {
   const index = Math.max(0, APPEARANCE_MODES.indexOf(mode));
@@ -1370,15 +1573,9 @@ async function loadAppearance() {
   const revision = ++appearanceRevision;
   try {
     const snapshot = await tabBarApi.getAppearance();
-    if (revision === appearanceRevision) {
-      appearanceBusy = false;
-      renderAppearance(snapshot);
-    }
+    if (revision === appearanceRevision) { appearanceBusy = false; renderAppearance(snapshot); }
   } catch {
-    if (revision === appearanceRevision) {
-      appearanceBusy = false;
-      renderAppearance(appearanceSnapshot, false);
-    }
+    if (revision === appearanceRevision) { appearanceBusy = false; renderAppearance(appearanceSnapshot, false); }
   } finally {
     bootAppearanceDone = true;
     maybeMarkNativeReady();
@@ -1395,38 +1592,32 @@ async function changeAppearance(mode) {
   syncAppearanceDisabled();
   try {
     const snapshot = await tabBarApi.setAppearance({ mode });
-    if (revision === appearanceRevision) {
-      appearanceBusy = false;
-      renderAppearance(snapshot);
-    }
+    if (revision === appearanceRevision) { appearanceBusy = false; renderAppearance(snapshot); }
   } catch (error) {
-    if (revision === appearanceRevision) {
-      appearanceBusy = false;
-      renderAppearance(previous);
-    }
+    if (revision === appearanceRevision) { appearanceBusy = false; renderAppearance(previous); }
     toast('外观切换失败', { kind: 'error', detail: error.message });
   } finally {
-    if (revision === appearanceRevision) {
-      appearanceBusy = false;
-      syncAppearanceDisabled();
-    }
+    if (revision === appearanceRevision) { appearanceBusy = false; syncAppearanceDisabled(); }
   }
 }
 
 appearanceSeg.addEventListener('click', (event) => {
   const button = event.target.closest?.('[data-mode]');
-  if (!button || button.disabled) return;
-  void changeAppearance(button.dataset.mode);
+  if (button && !button.disabled) void changeAppearance(button.dataset.mode);
 });
 appearanceSeg.addEventListener('keydown', (event) => {
   if (appearanceBusy || !appearanceAvailable) return;
+  const len = APPEARANCE_MODES.length;
   const current = Math.max(0, APPEARANCE_MODES.indexOf(appearanceSnapshot.mode));
-  let next = -1;
-  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (current + 1) % APPEARANCE_MODES.length;
-  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (current + APPEARANCE_MODES.length - 1) % APPEARANCE_MODES.length;
-  else if (event.key === 'Home') next = 0;
-  else if (event.key === 'End') next = APPEARANCE_MODES.length - 1;
-  if (next < 0) return;
+  const next = {
+    ArrowRight: (current + 1) % len,
+    ArrowDown: (current + 1) % len,
+    ArrowLeft: (current + len - 1) % len,
+    ArrowUp: (current + len - 1) % len,
+    Home: 0,
+    End: len - 1,
+  }[event.key];
+  if (next === undefined) return;
   event.preventDefault();
   const mode = APPEARANCE_MODES[next];
   void changeAppearance(mode);
@@ -1437,10 +1628,112 @@ window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', (
   if (appearanceSnapshot.mode === 'system') void loadAppearance();
 });
 
+// --------------------------------------------------------------- system font
+
+function storeFont(font) {
+  try {
+    if (!font || !font.id || font.id === 'system') localStorage.removeItem(FONT_KEY);
+    else localStorage.setItem(FONT_KEY, JSON.stringify({
+      id: font.id,
+      label: font.label || font.id,
+      kind: font.kind || 'generic',
+      cssFamily: font.cssFamily || '',
+      localName: font.localName || '',
+      url: font.url || '',
+    }));
+  } catch {}
+}
+
+function commitFont(font) {
+  currentFont = font;
+  storeFont(font);
+  syncFontDocuments();
+  renderFontOptions();
+}
+
+const FONT_KIND_LABELS = { xml: '系统', file: '设备' };
+const fontPicker = createListbox({
+  head: $('fontHead'),
+  list: $('fontList'),
+  onBeforeOpen: () => { if (!fontsLoaded) void loadFonts(); },
+});
+
+function renderFontOptions() {
+  const items = availableFonts.map((font) => ({
+    id: font.id,
+    label: font.label || font.id,
+    className: 'font-row',
+    fontFamily: font.kind !== 'file' ? font.cssFamily : '',
+    sub: FONT_KIND_LABELS[font.kind] || '',
+    subClass: 'm-tag',
+  }));
+  fontPicker.render(items, currentFont.id, (item) => {
+    fontPicker.setOpen(false);
+    void selectFont(item.id);
+  });
+  const label = currentFont?.label || '跟随系统';
+  const stateEl = $('fontState');
+  const currentEl = $('fontCurrent');
+  if (stateEl) stateEl.textContent = label;
+  if (currentEl) currentEl.textContent = label;
+}
+
+async function loadFonts() {
+  const revision = ++fontRevision;
+  if (typeof tabBarApi?.getFont !== 'function') {
+    availableFonts = [...DEFAULT_FONTS];
+    const stored = readStoredFont();
+    fontsLoaded = true;
+    commitFont(availableFonts.find((f) => f.id === stored?.id) || DEFAULT_FONTS[0]);
+    return;
+  }
+  try {
+    const result = await tabBarApi.getFont();
+    if (revision !== fontRevision) return;
+    const list = Array.isArray(result?.fonts) ? result.fonts.filter((f) => f && typeof f.id === 'string' && f.id) : [];
+    availableFonts = list.length ? list : [...DEFAULT_FONTS];
+    const selected = result?.selected && availableFonts.find((f) => f.id === result.selected.id);
+    fontsLoaded = true;
+    commitFont(selected || availableFonts[0]);
+  } catch {
+    if (revision !== fontRevision) return;
+    renderFontOptions();
+  }
+}
+
+async function selectFont(id) {
+  const next = availableFonts.find((f) => f.id === id);
+  if (!next || next.id === currentFont.id) return;
+  const previous = currentFont;
+  const revision = ++fontRevision;
+  commitFont(next);
+  if (typeof tabBarApi?.setFont !== 'function') return;
+  try {
+    const result = await tabBarApi.setFont({ id });
+    if (revision !== fontRevision) return;
+    if (result?.selected?.id) {
+      commitFont(availableFonts.find((f) => f.id === result.selected.id) || result.selected);
+    }
+  } catch (error) {
+    if (revision !== fontRevision) return;
+    commitFont(previous);
+    toast('字体切换失败', { kind: 'error', detail: error.message });
+  }
+}
+
+renderFontOptions();
+syncFontDocuments();
+
 const prepareDaily = () => { void readFrame.contentWindow?.hwfeePrepareDaily?.(); };
 window.hwfeeAppResumed = () => { prepareDaily(); void loadAppearance(); };
 window.addEventListener('focus', prepareDaily);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) prepareDaily(); });
+
+const refreshReaderAfterAuth = () => {
+  invalidateUsage();
+  clearReaderSessionCache();
+  reloadRead();
+};
 
 $('shanbayLogin').addEventListener('click', async () => {
   const api = plugins()?.Shanbay;
@@ -1448,10 +1741,8 @@ $('shanbayLogin').addEventListener('click', async () => {
   try {
     const result = await api.login();
     if (result?.connected) {
-      invalidateUsage();
       toast('已连接扇贝', { kind: 'success' });
-      clearReaderSessionCache();
-      reloadRead();
+      refreshReaderAfterAuth();
     } else {
       toast('没有拿到登录态', { kind: 'error', detail: '可以再试，或改用粘贴 Cookie' });
     }
@@ -1476,7 +1767,7 @@ function cookieFromInput(input) {
     /(?:^|\s)(?:-b|--cookie)\s+"([^"]+)"/i,
     /(?:^|\s)(?:-H|--header)\s+\$?'cookie:\s*([^']+)'/i,
     /(?:^|\s)(?:-H|--header)\s+"cookie:\s*([^"]+)"/i];
-  const cookie = patterns.map(pattern => text.match(pattern)?.[1]).find(Boolean) || text.replace(/^cookie:\s*/i, '');
+  const cookie = patterns.map((pattern) => text.match(pattern)?.[1]).find(Boolean) || text.replace(/^cookie:\s*/i, '');
   if (/\r|\n/.test(cookie) || !/(?:^|;\s*)auth_token=([^;]+)/.test(cookie) || cookie.length > 20000) {
     throw new Error('未找到 auth_token。请粘贴扇贝请求的 Cookie，或复制为 cURL 的完整内容。');
   }
@@ -1494,7 +1785,8 @@ $('cookieSave').addEventListener('click', async () => {
     await api.setCookie({ cookie });
     $('cookieInput').value = '';
     $('cookieSettings').open = false;
-    invalidateUsage(); clearReaderSessionCache(); reloadRead(); refreshSettings();
+    refreshReaderAfterAuth();
+    refreshSettings();
     toast('已保存扇贝登录态', { kind: 'success' });
   } catch (error) {
     toast('登录态未保存', { kind: 'error', detail: error.message });
@@ -1503,13 +1795,10 @@ $('cookieSave').addEventListener('click', async () => {
 
 $('shanbayClear').addEventListener('click', async () => {
   const api = plugins()?.Shanbay;
-  if (!api) return;
-  if (!confirm('断开扇贝？词表和短文将无法刷新。')) return;
+  if (!api || !confirm('断开扇贝？词表和短文将无法刷新。')) return;
   await api.clearCookie();
-  invalidateUsage();
   toast('已断开扇贝');
-  clearReaderSessionCache();
-  reloadRead();
+  refreshReaderAfterAuth();
   refreshSettings();
 });
 
@@ -1542,8 +1831,7 @@ $('llmSave').addEventListener('click', () => void saveLlmConfig());
 
 $('llmClear').addEventListener('click', async () => {
   const api = plugins()?.Llm;
-  if (!api) return;
-  if (!confirm('清除翻译密钥？')) return;
+  if (!api || !confirm('清除翻译密钥？')) return;
   await api.clearConfig();
   llmRevision++;
   invalidateUsage();
@@ -1561,9 +1849,11 @@ showTab(savedTab === 'read' ? 'read' : 'listen');
 bootTabResolved = true;
 if (state.tab === 'listen' && ['interactive', 'complete'].includes(listenFrame.contentDocument?.readyState)) {
   bootPaneReady = true;
-} else if (state.tab === 'read' && ['interactive', 'complete'].includes(readFrame.contentDocument?.readyState)) {
+} else if (state.tab === 'read' && readFrame.getAttribute('src')
+    && ['interactive', 'complete'].includes(readFrame.contentDocument?.readyState)) {
   bootPaneReady = true;
 }
 void loadAppearance();
+void loadFonts();
 maybeMarkNativeReady();
 console.log('[shell] ready', location.origin);

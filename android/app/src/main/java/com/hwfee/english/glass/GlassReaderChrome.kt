@@ -13,15 +13,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -34,19 +34,13 @@ import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
 
-private fun readerPhosphor(vararg paths: String) = ImageVector.Builder(
-    name = "readerChrome", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 256f, viewportHeight = 256f)
-    .apply { for (d in paths) addPath(pathData = addPathNodes(d), fill = SolidColor(Color.Black)) }
-    .build()
-
-private val backIcon = readerPhosphor(
+private val backIcon = phosphor(
     "M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z")
-private val minusIcon = readerPhosphor(
+private val minusIcon = phosphor(
     "M224,128a8,8,0,0,1-8,8H40a8,8,0,0,1,0-16H216A8,8,0,0,1,224,128Z")
-private val textAaIcon = readerPhosphor(
+private val textAaIcon = phosphor(
     "M87.24,52.59a8,8,0,0,0-14.48,0l-64,136a8,8,0,1,0,14.48,6.81L39.9,160h80.2l16.66,35.4a8,8,0,1,0,14.48-6.81ZM47.43,144,80,74.79,112.57,144ZM200,96c-12.76,0-22.73,3.47-29.63,10.32a8,8,0,0,0,11.26,11.36c3.8-3.77,10-5.68,18.37-5.68,13.23,0,24,9,24,20v3.22A42.76,42.76,0,0,0,200,128c-22.06,0-40,16.15-40,36s17.94,36,40,36a42.73,42.73,0,0,0,24-7.25,8,8,0,0,0,16-.75V132C240,112.15,222.06,96,200,96Zm0,88c-13.23,0-24-9-24-20s10.77-20,24-20,24,9,24,20S213.23,184,200,184Z")
-private val plusIcon = readerPhosphor(
+private val plusIcon = phosphor(
     "M224,128a8,8,0,0,1-8,8H136v80a8,8,0,0,1-16,0V136H40a8,8,0,0,1,0-16h80V40a8,8,0,0,1,16,0v80h80A8,8,0,0,1,224,128Z")
 
 /**
@@ -55,14 +49,15 @@ private val plusIcon = readerPhosphor(
  */
 @Composable
 fun GlassReaderChrome(modifier: Modifier = Modifier) {
-    val visible = GlassState.readerChromeVisible.value
     val canShrink = GlassState.readerCanShrink.value
     val canGrow = GlassState.readerCanGrow.value
-    val progress by animateFloatAsState(
-        if (visible) 1f else 0f,
+    val progress = animateFloatAsState(
+        if (GlassState.readerChromeVisible.value) 1f else 0f,
         tween(260, easing = CubicBezierEasing(.22f, .8f, .24f, 1f)),
         label = "readerChrome")
-    if (!visible && progress <= 0.001f) return
+    val mounted by remember { derivedStateOf { GlassState.readerChromeVisible.value || progress.value > 0.001f } }
+    if (!mounted) return
+    val visible = GlassState.readerChromeVisible.value
 
     val backdrop: Backdrop = LocalGlassBackdrop.current
 
@@ -74,8 +69,9 @@ fun GlassReaderChrome(modifier: Modifier = Modifier) {
         modifier.fillMaxWidth()
             .padding(top = 10.dp, start = 12.dp, end = 12.dp)
             .graphicsLayer {
-                translationY = -66.dp.toPx() * (1f - progress)
-                alpha = progress
+                val p = progress.value
+                translationY = -66.dp.toPx() * (1f - p)
+                alpha = p
             }) {
         GlasmioIconButton(
             onClick = { GlassState.plugin?.onReaderChromeAction("back") },

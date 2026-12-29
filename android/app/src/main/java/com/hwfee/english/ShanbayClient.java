@@ -1,15 +1,12 @@
 package com.hwfee.english;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.ProtocolException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 /** Cookie-authenticated Shanbay HTTP transport. Only the plugin can supply production requests. */
 final class ShanbayClient {
@@ -18,6 +15,7 @@ final class ShanbayClient {
     private static final String ORIGIN = "https://web.shanbay.com";
 
     private final String baseUrl;
+    private String lastValidPath;
 
     ShanbayClient() {
         this(API_ORIGIN);
@@ -30,35 +28,22 @@ final class ShanbayClient {
 
     String request(String method, String path, String body, String cookie) throws ShanbayException {
         String verb = validateMethod(method);
-        validatePath(path);
+        validatePathCached(path);
         String csrf = validateCookie(cookie);
 
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(20000);
-            connection.setReadTimeout(30000);
-            try {
-                connection.setRequestMethod(verb);
-            } catch (ProtocolException error) {
-                throw new ShanbayException("INVALID_ARGUMENT", "不支持的请求方法");
-            }
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("Cookie", cookie);
-            connection.setRequestProperty("Origin", ORIGIN);
-            connection.setRequestProperty("Referer", ORIGIN + "/");
-            connection.setRequestProperty("User-Agent", "Mozilla/5.0");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            if (csrf != null) connection.setRequestProperty("X-CSRFToken", csrf);
-
-            if (body != null) {
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json");
-                try (OutputStream out = connection.getOutputStream()) {
-                    out.write(body.getBytes(StandardCharsets.UTF_8));
-                }
-            }
+            Map<String, String> headers = NetSupport.headers(
+                    "Accept", "application/json",
+                    "Cookie", cookie,
+                    "Origin", ORIGIN,
+                    "Referer", ORIGIN + "/",
+                    "User-Agent", "Mozilla/5.0",
+                    "Accept-Encoding", "gzip");
+            if (csrf != null) headers.put("X-CSRFToken", csrf);
+            if (body != null) headers.put("Content-Type", "application/json");
+            connection = NetSupport.open(baseUrl + path, verb, 20000, 30000, headers);
+            if (body != null) NetSupport.writeFixedBody(connection, body.getBytes(StandardCharsets.UTF_8));
 
             int status = connection.getResponseCode();
             if (status == 204) {
@@ -70,22 +55,29 @@ final class ShanbayClient {
                 throw new ShanbayException("REDIRECT_BLOCKED", "扇贝接口暂时不可用，请稍后再试");
             }
             if (status >= 400) {
-                closeQuietly(connection.getErrorStream());
+                NetSupport.closeErrorStream(connection);
                 throw statusError(status);
             }
 
-            try (InputStream stream = connection.getInputStream()) {
-                return stream == null ? "" : readBounded(stream, MAX_RESPONSE_BYTES);
+            try (InputStream decoded = IoSupport.openDecodedStream(connection)) {
+                if (decoded == null) return "";
+                return new String(IoSupport.readBounded(decoded, MAX_RESPONSE_BYTES), StandardCharsets.UTF_8);
             }
         } catch (ShanbayException error) {
             throw error;
-        } catch (ResponseTooLargeException error) {
+        } catch (IoSupport.SizeLimitExceededException error) {
             throw new ShanbayException("RESPONSE_TOO_LARGE", "扇贝返回内容过大，请稍后重试");
         } catch (IOException error) {
             throw new ShanbayException("NETWORK_ERROR", "网络连接失败，请检查网络后重试");
         } finally {
-            if (connection != null) connection.disconnect();
+            NetSupport.disconnect(connection);
         }
+    }
+
+    private synchronized void validatePathCached(String path) throws ShanbayException {
+        if (path != null && path.equals(lastValidPath)) return;
+        validatePath(path);
+        lastValidPath = path;
     }
 
     static String validateCookie(String cookie) throws ShanbayException {
@@ -161,37 +153,13 @@ final class ShanbayClient {
     }
 
     private static boolean containsControl(String value) {
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            if (ch < 0x20 || ch == 0x7f) return true;
-        }
-        return false;
-    }
-
-    private static String readBounded(InputStream stream, int limit) throws IOException, ResponseTooLargeException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream(Math.min(limit, 64 * 1024));
-        byte[] chunk = new byte[32 * 1024];
-        int read;
-        while ((read = stream.read(chunk)) != -1) {
-            if (read == 0) continue;
-            if (buffer.size() > limit - read) throw new ResponseTooLargeException();
-            buffer.write(chunk, 0, read);
-        }
-        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    private static void closeQuietly(InputStream stream) {
-        if (stream == null) return;
-        try {
-            stream.close();
-        } catch (IOException ignored) {
-        }
+        return NetSupport.hasControlChars(value);
     }
 
     private static void closeResponseStreams(HttpURLConnection connection) {
-        closeQuietly(connection.getErrorStream());
+        NetSupport.closeErrorStream(connection);
         try {
-            closeQuietly(connection.getInputStream());
+            IoSupport.closeQuietly(connection.getInputStream());
         } catch (IOException ignored) {
         }
     }
@@ -205,5 +173,4 @@ final class ShanbayClient {
         }
     }
 
-    private static final class ResponseTooLargeException extends Exception {}
 }

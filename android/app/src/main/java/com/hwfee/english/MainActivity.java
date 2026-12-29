@@ -52,6 +52,7 @@ public class MainActivity extends BridgeActivity {
 
         com.hwfee.english.glass.GlassState.INSTANCE.getSelected().setIntValue(
                 com.hwfee.english.glass.GlassState.restoreTabIndex(this));
+        com.hwfee.english.glass.GlassState.updateFont(this);
         GlassHost.installGlassHost(this, bridge.getWebView());
         bridge.getWebView().postDelayed(
                 com.hwfee.english.glass.GlassState::markFirstPaintReady, SPLASH_HOLD_MAX_MS);

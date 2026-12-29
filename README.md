@@ -1,6 +1,6 @@
 # HwFee English
 
-整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.17` / `versionCode 18`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航与浮层为基于 `io.github.neoruaa.glasmio:glasmio-ui` 实现的 Compose 液态玻璃组件（Android 12+ / `minSdk 31`）。
+整合 **cherina-pod 精听** 与 **扇贝阅读 精读** 的个人 Android 学习应用（`com.hwfee.english`，当前版本 `1.0.18` / `versionCode 19`）。采用 **Capacitor 7 + 单同源 WebView + 原生 Java/Kotlin 插件层**，底部导航与浮层为基于 `io.github.neoruaa.glasmio:glasmio-ui` 实现的 Compose 液态玻璃组件（Android 12+ / `minSdk 31`）。
 
 ## 核心能力
 
@@ -16,7 +16,7 @@
 - **壳与设置（Shell & Settings）**
   - 原生 Compose 液态玻璃浮层（`TabBarPlugin` / `GlassHost` / `GlassTabBar` / `GlassAction` / `GlassReaderChrome` / `GlassMiniPlayer` / `GlassToast`），支持跨标签悬浮迷你播放器、顶部提示岛、精读顶栏与外观切换（`跟随系统` / `浅色` / `深色`）。
   - 扇贝账号支持应用内 `LoginActivity` 登录取 Cookie 或手动粘贴 `Cookie` / cURL；Cookie 与个人 API Key 均加密保存在 Android Keystore（`Vault`，别名 `hwfee.vault.v1`），绝不回传给 WebView。
-  - 设置页内含扇贝账户剩余额度独立刷新、DeepSeek 账户余额查询与本地 30 天调用/Token/缓存/预加载用量统计，以及 `PasswordDots.woff2` 等宽圆点密码掩码。
+  - 设置页内含扇贝账户剩余额度独立刷新、DeepSeek 账户余额查询、本地 30 天调用/Token/缓存/预加载用量统计，以及**手机系统字体选择**（不打包任何字体文件，启动首帧即应用所选字体避免跳变）。
   - **应用内更新**：设置页「关于 · 应用更新」显示当前版本并自动/手动检查最新版（优先走自托管美国 VPS 镜像 `https://dav.hwfee.me:8443/hwfee-english/latest.json`，不可用时回退 GitHub Releases）；原生 `AppUpdatePlugin` 下载 APK（进度事件、可取消、大小与 SHA-256 校验）后经 FileProvider 交给系统安装器，Android 8+ 首次安装引导授权「安装未知应用」。
 
 ## 仓库结构
@@ -28,7 +28,7 @@ HwFee-English/
 ├── web/                       # 单同源 WebView 前端资产（打包进 APK assets/public）
 │   ├── index.html, shell.*    # 应用壳、悬浮提示岛、迷你播放器、设置页与降级底栏
 │   ├── app-update.mjs         # 设置页应用更新卡片状态机（检查、下载进度、取消与安装引导）
-│   ├── fonts/, icons/         # 离线字体（Noto Sans SC / Literata / PasswordDots）与 Phosphor 图标
+│   ├── icons/                 # Phosphor 图标（不打包字体文件，运行期按用户所选系统字体渲染）
 │   ├── listen/                # cherina-pod 模板与注入脚本（进度迁移、原生音频桥、睡眠、复习、讲义）
 │   └── read/                  # 精读模块（桥接、词表高亮、手势/弹窗、SSE/LLM 调度、文章策略）
 ├── android/                   # Capacitor Android 工程（AGP 9.1 / Gradle 9.3 / compileSdk 37）

@@ -110,6 +110,42 @@ public class ShanbayClientTest {
         }
     }
 
+    @Test public void decodesGzipResponseAndMapsBadGzipToNetworkError() throws Exception {
+        byte[] compressed;
+        java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.GZIPOutputStream zip = new java.util.zip.GZIPOutputStream(raw)) {
+            zip.write("{\"decoded\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        compressed = raw.toByteArray();
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setHeader("Content-Encoding", "GZIP").setBody(
+                    new okio.Buffer().write(compressed)));
+            server.enqueue(new MockResponse().setHeader("Content-Encoding", "gzip").setBody("not gzip"));
+            ShanbayClient client = new ShanbayClient(server.url("/").toString());
+
+            assertEquals("{\"decoded\":true}", client.request("GET", "/gzip", null, COOKIE));
+            assertEquals("gzip", server.takeRequest(1, TimeUnit.SECONDS).getHeader("Accept-Encoding"));
+            assertEquals("NETWORK_ERROR", requestFailure(client, "GET", "/bad-gzip").code);
+        }
+    }
+
+    @Test public void plainJsonLabeledWithoutGzipStillWorksAndOversizedGzipIsCapped() throws Exception {
+        byte[] compressed;
+        java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.GZIPOutputStream zip = new java.util.zip.GZIPOutputStream(raw)) {
+            zip.write(new byte[ShanbayClient.MAX_RESPONSE_BYTES + 1]);
+        }
+        compressed = raw.toByteArray();
+        try (MockWebServer server = new MockWebServer()) {
+            server.enqueue(new MockResponse().setBody("{\"plain\":true}"));
+            server.enqueue(new MockResponse().setHeader("Content-Encoding", "gzip")
+                    .setBody(new okio.Buffer().write(compressed)));
+            ShanbayClient client = new ShanbayClient(server.url("/").toString());
+            assertEquals("{\"plain\":true}", client.request("GET", "/plain", null, COOKIE));
+            assertEquals("RESPONSE_TOO_LARGE", requestFailure(client, "GET", "/gzip-large").code);
+        }
+    }
+
     private static ShanbayClient.ShanbayException requestFailure(
             ShanbayClient client, String method, String path) throws Exception {
         try {

@@ -6,6 +6,7 @@ import { prepareTranslation } from './pretranslation.mjs';
 import { feedback } from './feedback.mjs';
 import { getProgress, setReading, setProgress, markRead, markUnread, describe, lastArticleDate } from './reading-state.mjs';
 import { icon, hydrateIcons } from '../icons/icons.mjs';
+import { localDate, countWords } from './lib.mjs';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => {
@@ -14,7 +15,6 @@ const el = (tag, text, cls) => {
   if (cls) node.className = cls;
   return node;
 };
-const WORD_RE = /[A-Za-z]+(?:[-‐‑’‘ʼ'][A-Za-z]+)*/g;
 const SIZE_KEY = 'cijian-reading-size';
 const MAX_RECENT = 10;
 const LONG_PRESS_MS = 520;
@@ -24,6 +24,8 @@ const RING_R = 29;
 const view = { status: 'loading', connected: false, today: null, article: null, offline: false, error: null, errorCode: '', syncing: false };
 let lastHeroSignature = '';
 let lastHeroKind = '';
+let lastHomeDateDay = '';
+let lastProgressTransform = '';
 let recentHydrated = false;
 let fontSize = storedSize() || (matchMedia('(max-width:760px)').matches ? 19 : 21);
 let homeScroll = 0;
@@ -48,14 +50,6 @@ function storedSize() {
     const n = Number(localStorage.getItem(SIZE_KEY));
     return Number.isFinite(n) && n >= 16 && n <= 28 ? n : null;
   } catch { return null; }
-}
-
-function countWords(paragraphs) {
-  return (paragraphs || []).join(' ').match(WORD_RE)?.length || 0;
-}
-
-function localDate() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
 }
 
 // ---------------------------------------------------------------------- views
@@ -112,6 +106,7 @@ function renderTiles() {
   const s = view.today?.status;
   const counts = vocabCounts();
   const stats = $('stats');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const todayStr = localDate();
   const dailyPending = Boolean(view.syncing && (!view.today || view.today.date !== todayStr));
   const tiles = [
@@ -148,16 +143,17 @@ function renderTiles() {
     if (!hadSkel && current.textContent === next) return;
     current.textContent = String(value);
     if (suffix) current.append(el('small', suffix));
-    if (!hadSkel && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!hadSkel && !reduceMotion) {
       current.getAnimations?.().forEach(animation => animation.cancel());
       current.animate?.([{ opacity: .35 }, { opacity: 1 }], { duration: 220, easing: 'ease-out' });
     }
   });
 }
 
-function wireCoverImage(cover, src, letter) {
+function wireCoverImage(cover, src, letter, { lazy = false } = {}) {
   cover.classList.add('has-img');
   const img = document.createElement('img');
+  if (lazy) img.loading = 'lazy';
   img.decoding = 'async';
   img.alt = '';
   img.addEventListener('load', () => img.classList.add('is-loaded'), { once: true });
@@ -171,11 +167,22 @@ function wireCoverImage(cover, src, letter) {
   cover.replaceChildren(img);
 }
 
-function coverFor(article) {
+function updateCover(cover, item, coverSrc) {
+  if (!cover || cover.dataset.cover === coverSrc) return;
+  cover.dataset.cover = coverSrc;
+  const letter = () => el('span', (item.title || '?').trim().charAt(0).toUpperCase());
+  if (coverSrc) wireCoverImage(cover, coverSrc, letter);
+  else {
+    cover.classList.remove('has-img');
+    cover.replaceChildren(letter());
+  }
+}
+
+function coverFor(article, opts) {
   const cover = el('div', undefined, 'cover');
   const letter = () => el('span', (article.title || '?').trim().charAt(0).toUpperCase());
   cover.dataset.cover = article.cover || '';
-  if (article.cover) wireCoverImage(cover, article.cover, letter);
+  if (article.cover) wireCoverImage(cover, article.cover, letter, opts);
   else cover.append(letter());
   return cover;
 }
@@ -278,7 +285,7 @@ function renderHero() {
   const status = describe(getProgress(a.date));
   const hits = Array.isArray(a.matchedTodayWords) ? a.matchedTodayWords.length : 0;
   const coverSrc = a.cover || '';
-  const signature = JSON.stringify(['article', a.date, a.title, coverSrc, words, hits, view.offline, status.state, status.pct]);
+  const signature = JSON.stringify(['article', a.date, localDate(), a.title, coverSrc, words, hits, view.offline, status.state, status.pct]);
   if (signature === lastHeroSignature) return;
 
   const existing = slot.firstElementChild;
@@ -288,16 +295,7 @@ function renderHero() {
 
   if (canReuse) {
     const oldRow = existing.querySelector('.hrow');
-    const oldCover = oldRow?.querySelector('.cover');
-    if (oldCover && oldCover.dataset.cover !== coverSrc) {
-      oldCover.dataset.cover = coverSrc;
-      const letter = () => el('span', (a.title || '?').trim().charAt(0).toUpperCase());
-      if (coverSrc) wireCoverImage(oldCover, coverSrc, letter);
-      else {
-        oldCover.classList.remove('has-img');
-        oldCover.replaceChildren(letter());
-      }
-    }
+    updateCover(oldRow?.querySelector('.cover'), a, coverSrc);
     const oldMeta = oldRow?.querySelector('.m');
     if (oldMeta) oldMeta.replaceWith(buildHeroMeta(a, words, hits, view.offline));
     const oldAct = existing.querySelector('.hact');
@@ -323,10 +321,11 @@ function renderHero() {
 }
 
 function renderRecent() {
-  const list = cachedArticles().slice(0, MAX_RECENT);
+  const list = cachedArticles(MAX_RECENT).slice(0, MAX_RECENT);
   $('recentHead').hidden = !list.length;
   const box = $('recentList');
   const today = localDate();
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const existing = new Map();
   for (const child of [...box.children]) {
     if (child.dataset?.date) existing.set(child.dataset.date, child);
@@ -342,16 +341,7 @@ function renderRecent() {
       existing.delete(item.date);
       if (row.dataset.sig !== sig) {
         row.dataset.sig = sig;
-        const cover = row.querySelector('.cover');
-        if (cover && cover.dataset.cover !== coverSrc) {
-          cover.dataset.cover = coverSrc;
-          const letter = () => el('span', (item.title || '?').trim().charAt(0).toUpperCase());
-          if (coverSrc) wireCoverImage(cover, coverSrc, letter);
-          else {
-            cover.classList.remove('has-img');
-            cover.replaceChildren(letter());
-          }
-        }
+        updateCover(row.querySelector('.cover'), item, coverSrc);
         const rt = row.querySelector('.rt');
         if (rt) rt.textContent = item.title;
         const rp = row.querySelector('.rp');
@@ -362,7 +352,7 @@ function renderRecent() {
           statePill(status));
       }
     } else {
-      row = el('a', undefined, 'rcard' + (recentHydrated && !matchMedia('(prefers-reduced-motion: reduce)').matches ? ' is-enter' : ''));
+      row = el('a', undefined, 'rcard' + (recentHydrated && !reduceMotion ? ' is-enter' : ''));
       row.href = '#a=' + item.date;
       row.dataset.date = item.date;
       row.dataset.sig = sig;
@@ -376,7 +366,7 @@ function renderRecent() {
       side.append(
         el('span', isToday ? '今天' : item.date.slice(5).replace('-', '/'), 'rd' + (isToday ? ' is-today' : '')),
         statePill(status));
-      row.append(coverFor(item), body, side);
+      row.append(coverFor(item, { lazy: true }), body, side);
     }
     desired.push(row);
   }
@@ -441,9 +431,13 @@ function markMenu(card, date) {
 }
 
 function renderHome() {
-  $('homeDate').textContent = new Date().toLocaleDateString('zh-CN', {
-    month: 'long', day: 'numeric', weekday: 'long',
-  });
+  const today = localDate();
+  if (lastHomeDateDay !== today) {
+    lastHomeDateDay = today;
+    $('homeDate').textContent = new Date().toLocaleDateString('zh-CN', {
+      month: 'long', day: 'numeric', weekday: 'long',
+    });
+  }
   const syncPill = $('syncPill');
   if (syncPill) syncPill.hidden = !view.syncing || view.status === 'loading';
   renderTiles();
@@ -458,8 +452,8 @@ function renderHome() {
 
 function renderReader(a) {
   const header = $('articleHeader');
-  header.replaceChildren();
-  header.append(el('h2', a.title), el('p', a.subtitle, 'subtitle'));
+  const headerFrag = document.createDocumentFragment();
+  headerFrag.append(el('h2', a.title), el('p', a.subtitle, 'subtitle'));
   const words = countWords(a.paragraphs);
   const chips = el('div', undefined, 'chips');
   chips.append(
@@ -467,7 +461,7 @@ function renderReader(a) {
     el('span', `${a.paragraphs.length} 段`, 'chip'),
     el('span', `约 ${Math.ceil(words / 60)} 分钟`, 'chip'));
   const legend = el('div', undefined, 'legend');
-  header.append(chips, legend, el('p', '点单词查词 · 长按句子分析 / 翻译 · 点卡片外收起', 'reader-gesture-hint'));
+  headerFrag.append(chips, legend, el('p', '点单词查词 · 长按句子分析 / 翻译 · 点卡片外收起', 'reader-gesture-hint'));
   const highlightStatus = el('div', undefined, 'reader-highlight-status');
   const highlightCopy = el('span');
   highlightCopy.id = 'readerHighlightState';
@@ -477,16 +471,18 @@ function renderReader(a) {
   retryHighlight.type = 'button';
   retryHighlight.onclick = () => void syncHighlights({ force: true });
   highlightStatus.append(highlightCopy, retryHighlight);
-  header.append(highlightStatus);
+  headerFrag.append(highlightStatus);
+  header.replaceChildren(headerFrag);
   renderHighlightStatus();
 
   const article = $('article');
-  article.replaceChildren();
+  const articleFrag = document.createDocumentFragment();
   a.paragraphs.forEach((text) => {
     const block = el('div', undefined, 'para');
     block.append(el('p', text));
-    article.append(block);
+    articleFrag.append(block);
   });
+  article.replaceChildren(articleFrag);
 
   $('endMark').hidden = false;
   decorate(article, a.sentenceGroups);
@@ -502,6 +498,9 @@ function updateLegend() {
   const legend = document.querySelector('.article-header .legend');
   if (!legend) return;
   const { wordbook, today } = articleLegendCounts($('article'));
+  const signature = `${wordbook}:${today}`;
+  if (legend.dataset.sig === signature) return;
+  legend.dataset.sig = signature;
   legend.replaceChildren();
   if (wordbook) legend.append(el('span', `生词本 ${wordbook}`, 'lg lg-wb'));
   if (today) legend.append(el('span', `今日学习 ${today}`, 'lg lg-today'));
@@ -586,25 +585,30 @@ window.addEventListener('popstate', (event) => {
   requestAnimationFrame(() => window.scrollTo(0, homeScroll));
 });
 
-$('backBtn').addEventListener('click', () => {
+const goBack = () => {
   if (history.state?.article) history.back();
   else showView('home');
-});
-$('endBack').addEventListener('click', () => {
-  if (history.state?.article) history.back();
-  else showView('home');
-});
+};
+$('backBtn').addEventListener('click', goBack);
+$('endBack').addEventListener('click', goBack);
 
 // -------------------------------------------------------------------- progress
 
 function updateProgress() {
   const bar = $('progress'), article = $('article');
   if (!bar || $('readerView').hidden || !article || !article.children.length) {
-    if (bar) bar.style.width = '0%';
+    if (bar && lastProgressTransform !== 'scaleX(0)') {
+      lastProgressTransform = 'scaleX(0)';
+      bar.style.transform = lastProgressTransform;
+    }
     return;
   }
   const ratio = readingRatio();
-  bar.style.width = (ratio * 100).toFixed(2) + '%';
+  const transform = 'scaleX(' + ratio.toFixed(4) + ')';
+  if (transform !== lastProgressTransform) {
+    lastProgressTransform = transform;
+    bar.style.transform = transform;
+  }
   saveProgress(ratio);
 }
 

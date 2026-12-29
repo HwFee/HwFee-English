@@ -52,8 +52,6 @@ node tools/android-build.mjs :app:connectedDebugAndroidTest -Pandroid.testInstru
 - **Additional local tools**:
   - `node tools/verify-saved-review.mjs` — exercises Java-served library fixture, bookmark review, and live counts (run after `npm test`).
   - `node tools/benchmark-library.mjs` — library storage parsing micro-benchmark.
-  - `python tools/generate-password-font.py` — regenerates `web/fonts/PasswordDots.woff2` from bundled OFL Noto Sans SC.
-  - `python tools/generate-tab-font.py` — subsets `android/app/src/main/res/font/noto_sans_sc_tabs.ttf` when native tab labels in `GlassTabBar.kt` change.
   - `npm run assets:generate` && `npm run assets:check` — rebuilds/validates brand icons and splash ([assets/brand/README.md](../assets/brand/README.md)); run `npx cap sync android` after changing web favicon.
 
 ## Emulator & CDP debugging

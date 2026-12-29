@@ -380,4 +380,88 @@ public class SentenceServiceTest {
             assertEquals(1, resumed.getJSONObject("analysis").getInt("completed")); assertEquals(2, bay.getRequestCount());
         } finally { worker.shutdownNow(); }
     }
+
+    private static int legacyWords(String text) {
+        if (text == null) throw new NullPointerException("text");
+        int count = 0;
+        for (String word : LlmRepository.WHITESPACE.matcher(text).replaceAll(" ").trim().split(" ")) {
+            if (word.matches(".*[A-Za-z].*")) count++;
+        }
+        return count;
+    }
+
+    private static int legacyStartOf(String source, int cursor, String part) {
+        if (source == null || part == null || part.isEmpty()) return -1;
+        for (int at = Math.max(0, cursor); at <= source.length(); at++) {
+            int end = SourceAlign.matchAt(source, at, part);
+            if (end >= 0) {
+                while (at < source.length() && SourceAlign.space(source.charAt(at))) at++;
+                return at;
+            }
+        }
+        return -1;
+    }
+
+    @Test public void wordsMatchesLegacyRegexAcrossUnicodeWhitespacePunctuationAndNonAscii() {
+        String[] samples = {
+                "", "   ", "\t\n\r\f", "\u00a0\u1680\u2000\u2001\u200a\u2028\u2029\u202f\u205f\u3000\ufeff",
+                "hello world", "  one\ttwo\u00a0three\u2009four  ", "123 456 中文 English5 5abc abc-def can't",
+                "héllo naïve café résumé", "élan a\u00a0b\u3000c", "\u00a0a\u00a0 \u00a0b\u00a0", "a\u0000b c",
+                "\u2028word\u2029", "1.5 3rd four-fold don't co-operate",
+                "a\u0085b", "\u0085a b", "a\u0085 c\u0085d", "a\u0001b \u0001c\u001fd \u000bb \u000cc"
+        };
+        for (String sample : samples) assertEquals("sample=" + sample, legacyWords(sample), SentenceService.words(sample));
+        java.util.Random random = new java.util.Random(42);
+        String alphabet = "abAB12.é中 -'\u00a0\t \u3000\u2003\u2028\u0085\u0001\u000b\u000c\r\n\f";
+        for (int trial = 0; trial < 5000; trial++) {
+            int len = random.nextInt(40);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < len; i++) sb.append(alphabet.charAt(random.nextInt(alphabet.length())));
+            assertEquals("random=" + sb, legacyWords(sb.toString()), SentenceService.words(sb.toString()));
+        }
+        // Validate keeps exact thresholds 10-120 analysis words, <=300 translation words.
+        String nine = "one two three four five six seven eight nine";
+        assertEquals(nine, SentenceService.validate("translation", nine));
+        assertThrows(IllegalArgumentException.class, () -> SentenceService.validate("analysis", nine));
+        String ten = nine + " ten";
+        assertEquals(ten, SentenceService.validate("analysis", ten));
+    }
+
+    @Test public void startOfMatchesLegacyIndexLoopForWhitespaceLeadingOverlappingUnicodeAndCursors() {
+        String[] sources = {
+                "the quick brown fox jumps over dog",
+                "a  a c a c  abca",
+                "  \t\u00a0a  b\u3000c\u00a0",
+                "needle needle needle",
+                "ababab abab ababa",
+                "中文中文 English 中文English 中文"
+        };
+        String[] parts = {"a c", " a c", " ", "  ", "needle", "the quick brown fox jumps", "a", "\u00a0a", "中文", "c\u3000", ""};
+        for (String source : sources) {
+            for (String part : parts) {
+                for (int cursor = -2; cursor <= source.length() + 2; cursor++) {
+                    assertEquals("src=" + source + " part=" + part + " cur=" + cursor,
+                            legacyStartOf(source, cursor, part), SourceAlign.startOf(source, cursor, part));
+                }
+            }
+        }
+        assertEquals(-1, SourceAlign.startOf(null, 0, "a"));
+        assertEquals(-1, SourceAlign.startOf("a", 0, null));
+    }
+
+    @Test public void resetTimePrecompiledPatternsMatchOriginalRegexBehavior() {
+        long now = 1_700_000_000_000L;
+        String[] inputs = {
+                "1700000015", "1700000015000", "9999999999999", "2026-11-04T00:00:00+08:00",
+                "2026-11-04 00:00:00.123Z", "invalid reset", "2026-11-04T00:00:00-05:30", null
+        };
+        long fallback = now + 15 * 60000;
+        for (String raw : inputs) {
+            long result = SentenceService.resetTime(raw, now);
+            assertTrue("out of bounds for " + raw, result == fallback || (result > now && result <= now + 7L * 86400000L));
+        }
+        assertEquals(now + 15000, SentenceService.resetTime("1700000015", now));
+        assertEquals(fallback, SentenceService.resetTime("invalid reset", now));
+        assertEquals(fallback, SentenceService.resetTime(null, now));
+    }
 }

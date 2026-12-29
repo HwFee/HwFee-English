@@ -5,14 +5,16 @@ import { paragraphSentences } from './sentences.mjs';
 import { translateSentence, analyzeSentence } from './llm.mjs';
 import { analysisDisplaySegments } from './analysis-display.mjs';
 import { feedback } from './feedback.mjs';
-import { unpack } from './lib.mjs';
+import { unpack, localDate, readJsonStorage, writeJsonStorage, capacitor } from './lib.mjs';
 import { icon } from '../icons/icons.mjs';
-import { CATEGORY_BITS, fetchVocabularyWithCounts, fetchLiveVocabCounts, validateVocabularyCache, validateVocabularyCounts, countArticleCategories, wordbookMembership, vocabularyKey, vocabularyMask } from './vocab.mjs';
+import { CATEGORY_BITS, fetchVocabularyWithCounts, fetchLiveVocabCounts, validateVocabularyCache, validateVocabularyCounts, wordbookMembership, vocabularyKey, vocabularyMask } from './vocab.mjs';
 
 const WORD_RE = /[A-Za-z]+(?:[-‐‑’‘ʼ'][A-Za-z]+)*/g;
 const LONG_PRESS_MS = 520;
 const PRESS_SLOP = 12;
 const VOCAB_TTL_MS = 6 * 60 * 60 * 1000;
+const ALL_CATEGORY_BITS = CATEGORY_BITS.today | CATEGORY_BITS.wordbook
+  | CATEGORY_BITS.learned | CATEGORY_BITS.unlearned;
 // The feed above is expensive and stays cached. The counts are what the user reads,
 // so they are re-read cheaply (page metadata) instead of riding on a six-hour cache.
 const COUNT_TTL_MS = 60 * 1000;
@@ -32,6 +34,15 @@ let articleRoot = null;
 const gestureStates = new WeakMap();
 let vocabRevision = 0;
 let vocabLoad = 0;
+let highlightMasksCacheKey = '';
+let highlightMasksCache = null;
+let masksGeneration = 0;
+let lastHighlightDay = '';
+const wordStates = new WeakMap();
+let cachedWordsRoot = null;
+let cachedWords = [];
+let vocabCacheMemo = null;
+let vocabFromCache = null;
 // When all totals were verified (0 = stale or only partially available).
 let countsAt = 0;
 let countsRestored = false;
@@ -44,9 +55,6 @@ let vocabRequest = null;
 const OVERRIDE_TTL_MS = 10 * 60 * 1000;
 const wordbookOverrides = new Map();
 
-function capacitor() {
-  try { return window.top?.Capacitor ?? window.Capacitor ?? null; } catch { return window.Capacitor ?? null; }
-}
 function shanbay() { return capacitor()?.Plugins?.Shanbay ?? null; }
 
 async function call(path, method, body) {
@@ -63,16 +71,37 @@ function buildSentence(text) {
   span.className = 'sent';
   let last = 0;
   for (const match of text.matchAll(WORD_RE)) {
-    if (match.index > last) span.append(document.createTextNode(text.slice(last, match.index)));
+    if (match.index > last) span.appendChild(document.createTextNode(text.slice(last, match.index)));
     const word = document.createElement('span');
     word.className = 'w';
     word.dataset.w = match[0];
     word.textContent = match[0];
-    span.append(word);
+    const key = vocabularyKey(match[0]);
+    wordStates.set(word, { key, baseKey: possessiveStem(key), bits: 0, stamp: -1 });
+    span.appendChild(word);
     last = match.index + match[0].length;
   }
-  if (last < text.length) span.append(document.createTextNode(text.slice(last)));
+  if (last < text.length) span.appendChild(document.createTextNode(text.slice(last)));
   return span;
+}
+
+function possessiveStem(key) {
+  return key.length > 2 && key.endsWith("'s") && /\S/.test(key[key.length - 3]) ? key.slice(0, -2) : '';
+}
+
+function domBits(el) {
+  return (el.classList.contains('is-known') ? 1 : 0)
+    | (el.classList.contains('hl-wordbook') ? 2 : 0)
+    | (el.classList.contains('hl-today') ? 4 : 0);
+}
+
+function articleWordElements() {
+  if (!articleRoot) return [];
+  if (cachedWordsRoot !== articleRoot) {
+    cachedWordsRoot = articleRoot;
+    cachedWords = Array.from(articleRoot.querySelectorAll('.w'));
+  }
+  return cachedWords;
 }
 
 function buildParagraph(sentences) {
@@ -88,43 +117,96 @@ function bitOn(mask, name) {
   return (mask & (CATEGORY_BITS[name] ?? 0)) !== 0;
 }
 
-function localDay(at = Date.now()) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(at));
+/**
+ * Read-only view over the base feed masks plus a small today-word overlay, so
+ * highlight passes never clone a 20k-entry Map just to add today's few dozen words.
+ */
+class OverlayMasks {
+  constructor(base, delta, dayMask) {
+    this.base = base;
+    this.delta = delta;
+    this.dayMask = dayMask;
+  }
+  get(key) {
+    const delta = this.delta.get(key);
+    if (delta !== undefined) return delta;
+    const mask = this.base.get(key) || 0;
+    return this.dayMask === ALL_CATEGORY_BITS ? mask : (mask & this.dayMask);
+  }
+  *[Symbol.iterator]() {
+    for (const [word] of this.base) yield [word, this.get(word)];
+    for (const [word, mask] of this.delta) if (!this.base.has(word)) yield [word, mask];
+  }
 }
 
 function highlightMasks() {
-  const day = localDay();
-  const masks = new Map(vocab);
-  if (vocabDate && vocabDate !== day) for (const [word, mask] of masks) masks.set(word, mask & ~CATEGORY_BITS.today);
-  if (todayVocabularyDate !== day || !todayVocabulary.size) return masks;
-  const mark = word => masks.set(word, (masks.get(word) || 0) | CATEGORY_BITS.today);
-  todayVocabulary.forEach(mark);
-  for (const forms of vocabFamilies) if (todayVocabulary.has(forms[0])) forms.forEach(mark);
+  const day = localDate();
+  const key = `${vocabRevision}|${vocabDate}|${todayVocabularyDate}|${todayVocabulary.size}|${day}`;
+  if (highlightMasksCache && highlightMasksCacheKey === key) return highlightMasksCache;
+  const dayMask = (vocabDate && vocabDate !== day)
+    ? (ALL_CATEGORY_BITS & ~CATEGORY_BITS.today) : ALL_CATEGORY_BITS;
+  const delta = new Map();
+  if (todayVocabularyDate === day && todayVocabulary.size) {
+    const mark = word => {
+      if (delta.has(word)) return;
+      delta.set(word, ((vocab.get(word) || 0) & dayMask) | CATEGORY_BITS.today);
+    };
+    todayVocabulary.forEach(mark);
+    for (const forms of vocabFamilies) if (todayVocabulary.has(forms[0])) forms.forEach(mark);
+  }
+  const masks = new OverlayMasks(vocab, delta, dayMask);
+  highlightMasksCacheKey = key;
+  highlightMasksCache = masks;
+  masksGeneration++;
   return masks;
 }
 
 /** The learning API already supplies today's NEW + REVIEW words; the extension feed may lag it. */
 export function setTodayVocabulary(words, date) {
-  todayVocabularyDate = date || '';
-  todayVocabulary = new Set((Array.isArray(words) ? words : [])
+  const nextDate = date || '';
+  const nextSet = new Set((Array.isArray(words) ? words : [])
     .map(item => vocabularyKey(typeof item === 'string' ? item : item?.word)).filter(Boolean));
-  applyHighlights();
+  const unchanged = nextDate === todayVocabularyDate && nextSet.size === todayVocabulary.size
+    && [...nextSet].every(word => todayVocabulary.has(word));
+  todayVocabularyDate = nextDate;
+  todayVocabulary = nextSet;
+  if (!unchanged) {
+    highlightMasksCache = null;
+    applyHighlights();
+  }
   publishVocab();
 }
 
 function applyHighlights() {
   if (!articleRoot) return;
+  lastHighlightDay = localDate();
   const masks = highlightMasks();
-  for (const word of articleRoot.querySelectorAll('.w')) {
-    word.classList.remove('hl-today', 'hl-wordbook');
-    const mask = vocabularyMask(word.dataset.w, masks);
-    if (!mask) {
-      word.classList.remove('is-known');
-      continue;
+  const showWb = highlighted.has('wordbook');
+  const showToday = highlighted.has('today');
+  const stamp = masksGeneration * 4 + (showWb ? 1 : 0) + (showToday ? 2 : 0);
+  const wbBit = CATEGORY_BITS.wordbook;
+  const todayBit = CATEGORY_BITS.today;
+  for (const word of articleWordElements()) {
+    let state = wordStates.get(word);
+    if (!state) {
+      const key = vocabularyKey(word.dataset.w);
+      state = { key, baseKey: possessiveStem(key), bits: domBits(word), stamp: -1 };
+      wordStates.set(word, state);
     }
-    word.classList.add('is-known');
-    if (highlighted.has('wordbook') && bitOn(mask, 'wordbook')) word.classList.add('hl-wordbook');
-    if (highlighted.has('today') && bitOn(mask, 'today')) word.classList.add('hl-today');
+    if (state.stamp === stamp) continue;
+    let mask = masks.get(state.key) || 0;
+    if (!mask && state.baseKey) mask = masks.get(state.baseKey) || 0;
+    const bits = (mask ? 1 : 0)
+      | (mask && showWb && (mask & wbBit) ? 2 : 0)
+      | (mask && showToday && (mask & todayBit) ? 4 : 0);
+    if (bits !== state.bits) {
+      const changed = bits ^ state.bits;
+      if (changed & 1) word.classList.toggle('is-known', Boolean(bits & 1));
+      if (changed & 2) word.classList.toggle('hl-wordbook', Boolean(bits & 2));
+      if (changed & 4) word.classList.toggle('hl-today', Boolean(bits & 4));
+      state.bits = bits;
+    }
+    state.stamp = stamp;
   }
 }
 
@@ -139,6 +221,7 @@ export function decorate(root, groups) {
     paragraph.dataset.src = source;
     paragraph.replaceChildren(buildParagraph(paragraphSentences(source, groups?.[i])));
   }
+  cachedWordsRoot = null;
   applyHighlights();
 }
 
@@ -152,47 +235,58 @@ export function refineSentenceGroups(root, groups) {
     p.replaceChildren(buildParagraph(parts));
     changed = true;
   }
-  if (changed) applyHighlights();
+  if (changed) {
+    cachedWordsRoot = null;
+    applyHighlights();
+  }
   return complete;
 }
 
 // --------------------------------------------------------------------- vocab
 
 function readVocabCache() {
+  let raw = null;
+  try { raw = localStorage.getItem(VOCAB_KEY); } catch { vocabCacheMemo = null; return null; }
+  if (!raw) { vocabCacheMemo = null; return null; }
+  const now = Date.now();
+  const day = localDate();
+  const memo = vocabCacheMemo;
+  if (memo && memo.raw === raw && memo.day === day && memo.feedAt > 0
+      && now >= memo.feedAt && now - memo.feedAt <= VOCAB_TTL_MS && now >= memo.countsAt) {
+    return memo.result;
+  }
   try {
-    const raw = localStorage.getItem(VOCAB_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw);
-    let entries = validateVocabularyCache(parsed, { ttlMs: VOCAB_TTL_MS });
+    let entries = validateVocabularyCache(parsed, { ttlMs: VOCAB_TTL_MS, now });
     // A late-night cache can still be fresh by age but its today bit belongs to yesterday.
-    if (entries && localDay(parsed.at) !== localDay()) entries = entries
+    if (entries && localDate(parsed.at) !== localDate()) entries = entries
       .map(([word, mask]) => [word, mask & ~CATEGORY_BITS.today]);
     const families = Array.isArray(parsed.families) && parsed.families.every(forms => Array.isArray(forms)
       && forms.every(word => typeof word === 'string' && word.trim()))
       ? parsed.families.map(forms => forms.map(vocabularyKey)) : [];
     const savedCounts = parsed?.countsVersion === COUNTS_VERSION ? validateVocabularyCounts(parsed.counts) : null;
     const verifiedAt = savedCounts && Number.isFinite(parsed.countsAt)
-      && parsed.countsAt > 0 && parsed.countsAt <= Date.now() ? parsed.countsAt : 0;
+      && parsed.countsAt > 0 && parsed.countsAt <= now ? parsed.countsAt : 0;
     // Totals remain a useful offline fallback even after the highlight feed expires.
     if (!entries && !savedCounts) return null;
-    return { entries, families, date: Number.isFinite(parsed.at) ? localDay(parsed.at) : '',
+    const result = { entries, families, date: Number.isFinite(parsed.at) ? localDate(parsed.at) : '',
       counts: savedCounts, countsAt: verifiedAt };
+    vocabCacheMemo = { raw, day, feedAt: Number.isFinite(parsed.at) ? parsed.at : 0,
+      countsAt: Number.isFinite(parsed.countsAt) ? Math.max(0, parsed.countsAt) : 0, result };
+    return result;
   } catch { return null; }
 }
 
 function writeVocabCache(entries) {
-  try { localStorage.setItem(VOCAB_KEY, JSON.stringify({ at: Date.now(), entries, families: vocabFamilies, counts, countsAt, countsVersion: COUNTS_VERSION })); } catch {}
+  writeJsonStorage(VOCAB_KEY, { at: Date.now(), entries, families: vocabFamilies, counts, countsAt, countsVersion: COUNTS_VERSION });
 }
 
 function saveVocabCounts({ invalidateFeed = false } = {}) {
-  try {
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(VOCAB_KEY) || 'null'); } catch { /* Replace malformed cache data. */ }
-    const record = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
-    if (invalidateFeed) { delete record.at; delete record.entries; }
-    // Updating the small counters must not renew the six-hour highlight snapshot.
-    localStorage.setItem(VOCAB_KEY, JSON.stringify({ ...record, counts, countsAt, countsVersion: COUNTS_VERSION }));
-  } catch { /* Keep the verified in-memory totals if storage is unavailable. */ }
+  const saved = readJsonStorage(VOCAB_KEY);
+  const record = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  if (invalidateFeed) { delete record.at; delete record.entries; }
+  // Updating the small counters must not renew the six-hour highlight snapshot.
+  writeJsonStorage(VOCAB_KEY, { ...record, counts, countsAt, countsVersion: COUNTS_VERSION });
 }
 
 function publishVocab() {
@@ -216,15 +310,30 @@ export function vocabCounts() {
 
 /** Distinct wordbook/today words inside the rendered article, for the legend. */
 export function articleLegendCounts(root) {
-  const words = [...(root || articleRoot || document).querySelectorAll('.w')]
-    .map((el) => el.dataset.w);
-  return countArticleCategories(words, highlightMasks());
+  const target = root || articleRoot || document;
+  const elements = target === articleRoot ? articleWordElements() : target.querySelectorAll('.w');
+  const masks = highlightMasks();
+  const seen = new Set();
+  let wordbook = 0, today = 0;
+  for (const el of elements) {
+    const state = wordStates.get(el);
+    const key = state ? state.key : vocabularyKey(el.dataset.w);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    let mask = masks.get(key) || 0;
+    const stem = state ? state.baseKey : possessiveStem(key);
+    if (!mask && stem) mask = masks.get(stem) || 0;
+    if (mask & CATEGORY_BITS.wordbook) wordbook += 1;
+    if (mask & CATEGORY_BITS.today) today += 1;
+  }
+  return { wordbook, today };
 }
 
 /** Keep the last totals visible while the confirmed edit triggers a fresh count. */
 export function patchWordbook(word, inBook, variants = []) {
   restoreVocabCounts();
   vocabRevision++;
+  vocabFromCache = null;
   const bit = CATEGORY_BITS.wordbook;
   const at = Date.now();
   for (const form of [word, ...variants]) {
@@ -246,6 +355,7 @@ export function patchWordbook(word, inBook, variants = []) {
 function applyWordbookOverrides(map) {
   const bit = CATEGORY_BITS.wordbook;
   const now = Date.now();
+  let changed = false;
   for (const [form, entry] of wordbookOverrides) {
     const current = map.get(form) || 0;
     // The server caught up (or the edit is older than the feed can lag): stop overriding.
@@ -254,9 +364,10 @@ function applyWordbookOverrides(map) {
       continue;
     }
     const next = entry.inBook ? (current | bit) : (current & ~bit);
-    if (next) map.set(form, next);
-    else map.delete(form);
+    if (next) { if (next !== current) changed = true; map.set(form, next); }
+    else { if (map.has(form)) changed = true; map.delete(form); }
   }
+  return changed;
 }
 
 /**
@@ -307,11 +418,18 @@ export async function loadHighlightVocab({ force = false } = {}) {
     if (force || !cached.entries) publishVocab();
   }
   if (!force && cached?.entries) {
-    vocab = new Map(cached.entries);
+    const sameVocab = vocabFromCache === cached.entries && vocabDate === cached.date;
+    if (!sameVocab) {
+      vocab = new Map(cached.entries);
+      vocabFromCache = cached.entries;
+    }
     vocabFamilies = cached.families;
     vocabDate = cached.date;
-    applyWordbookOverrides(vocab);
-    applyHighlights();
+    const overridesChanged = wordbookOverrides.size ? applyWordbookOverrides(vocab) : false;
+    if (!sameVocab || overridesChanged || lastHighlightDay !== localDate()) {
+      highlightMasksCache = null;
+      applyHighlights();
+    }
     publishVocab();
     return vocab.size;
   }
@@ -329,12 +447,14 @@ export async function loadHighlightVocab({ force = false } = {}) {
     if (missing) for (const [word, mask] of highlightMasks()) {
       if (mask & missing) next.set(word, (next.get(word) || 0) | (mask & missing));
     }
-    if (result.syncDate && result.syncDate !== localDay()) {
+    if (result.syncDate && result.syncDate !== localDate()) {
       for (const [word, mask] of next) next.set(word, mask & ~CATEGORY_BITS.today);
     }
     vocab = next;
+    vocabFromCache = null;
     vocabFamilies = result.families;
-    vocabDate = result.syncDate || localDay();
+    vocabDate = result.syncDate || localDate();
+    highlightMasksCache = null;
     applyWordbookOverrides(vocab);
     // Incomplete coverage must not renew a six-hour cache as if every category was read.
     if (!missing && !result.degraded) writeVocabCache([...vocab.entries()]);
@@ -739,16 +859,19 @@ export function initGestures(root) {
   }, true);
   document.addEventListener('pointercancel', (event) => { if (matches(event)) cancel(); }, true);
   document.addEventListener('pointermove', (event) => {
-    if (matches(event) && Math.hypot(event.clientX - press.x, event.clientY - press.y) > PRESS_SLOP) cancel();
-  }, true);
-  root.addEventListener('pointerleave', (event) => { if (matches(event)) cancel(); });
+    if (!press) return;
+    if (!matches(event)) return;
+    const dx = event.clientX - press.x, dy = event.clientY - press.y;
+    if (dx * dx + dy * dy > PRESS_SLOP * PRESS_SLOP) cancel();
+  }, { capture: true, passive: true });
+  root.addEventListener('pointerleave', (event) => { if (matches(event)) cancel(); }, { passive: true });
   window.addEventListener('scroll', cancel, { capture: true, passive: true });
-  window.addEventListener('resize', cancel);
+  window.addEventListener('resize', cancel, { passive: true });
   window.addEventListener('blur', reset);
   window.addEventListener('pagehide', reset);
   document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
   try {
-    if (window.top !== window) window.top.document.addEventListener('pointerdown', cancel, true);
+    if (window.top !== window) window.top.document.addEventListener('pointerdown', cancel, { capture: true, passive: true });
   } catch { /* Cross-origin standalone embedding. */ }
   root.addEventListener('contextmenu', (event) => {
     if (!event.target.closest?.('.para')) return;

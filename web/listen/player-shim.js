@@ -8,7 +8,8 @@
   const plugin = () => {
     try { return (window.top?.Capacitor ?? window.Capacitor)?.Plugins?.Audio ?? null; } catch { return null; }
   };
-  const audio = () => document.querySelector('audio');
+  let audioNode = null;
+  const audio = () => audioNode || (audioNode = document.querySelector('audio'));
   document.addEventListener('click', event => {
     if (event.target.closest?.('.act.bm')) queueMicrotask(() => {
       try { window.parent?.hwfeeSavedChanged?.(); } catch {}
@@ -313,14 +314,20 @@
   lockSteps();
 
   function meta() {
+    if (cachedMeta) return cachedMeta;
     const heading = document.querySelector('h1, .tt, .title');
     const sub = document.querySelector('.pd, .podcast, .sub');
-    return {
+    cachedMeta = {
       title: (payload.title || heading?.textContent || document.title || '精听').trim().slice(0, 120),
       artist: (payload.podcast || sub?.textContent || '').trim().slice(0, 120),
       artwork: (() => { try { return payload.image ? new URL(payload.image, location.href).href : ''; } catch { return ''; } })(),
     };
+    return cachedMeta;
   }
+  let cachedMeta = null;
+  const progressKey = 'cherina-lesson:' + payload.id;
+  let lastProgressRaw = null, hasProgressCache = false, lastProgress = {};
+  let lastListenLastKey = '', lastListenLastAt = 0;
 
   function report(force) {
     const el = audio();
@@ -331,15 +338,25 @@
     lastReport = now;
 
     const info = meta();
-    let progress = {};
-    try { progress = JSON.parse(localStorage.getItem('cherina-lesson:' + payload.id) || '{}'); } catch {}
+    const rawProgress = localStorage.getItem(progressKey);
+    if (!hasProgressCache || rawProgress !== lastProgressRaw) {
+      hasProgressCache = true;
+      lastProgressRaw = rawProgress;
+      try { lastProgress = JSON.parse(rawProgress || '{}'); } catch { lastProgress = {}; }
+    }
+    const progress = lastProgress || {};
     const detail = { dir, title: info.title, segment: (progress.seg || 0) + 1,
       step: progress.step || 0, playing: !el.paused && !el.ended && !el.error,
       position: Number.isFinite(el.currentTime) ? el.currentTime : 0,
       duration: Number.isFinite(el.duration) ? el.duration : 0, artwork: info.artwork };
     try {
-      if (!window.__hwfeeReviewPlayback && !el.hwfeeSleepActive && el.dataset.hwfeeSleepRestoring !== '1')
+      const lastKey = detail.dir + '|' + detail.segment + '|' + detail.step + '|' + (detail.playing ? 1 : 0);
+      if (!window.__hwfeeReviewPlayback && !el.hwfeeSleepActive && el.dataset.hwfeeSleepRestoring !== '1'
+          && (lastKey !== lastListenLastKey || now - lastListenLastAt >= 15000)) {
+        lastListenLastKey = lastKey;
+        lastListenLastAt = now;
         localStorage.setItem('hwfee:listen:last', JSON.stringify({ ...detail, at: now }));
+      }
       window.parent?.hwfeePlayerState?.(detail);
     } catch {}
     if (!api || el.dataset.hwfeeNativeAudio === '1') return;
@@ -433,9 +450,15 @@
     // Metadata may already have loaded before this shim ran.
     if (el.readyState >= 1) setTimeout(restorePos, 500);
     if (!nativeAudio && (el.error || warnShown())) mediaFailed();
+    let observerReportQueued = false;
+    const onDomStepChange = () => {
+      if (observerReportQueued) return;
+      observerReportQueued = true;
+      queueMicrotask(() => { observerReportQueued = false; report(true); });
+    };
     for (const id of ['steps', 'segName']) {
       const node = document.getElementById(id);
-      if (node) new MutationObserver(() => report(true)).observe(node, { childList: true, subtree: true, characterData: true });
+      if (node) new MutationObserver(onDomStepChange).observe(node, { childList: true, subtree: true, characterData: true });
     }
     return true;
   }

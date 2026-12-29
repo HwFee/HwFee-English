@@ -14,6 +14,7 @@
   let anchoredAt = performance.now();
   let pendingPause = 0, commandId = 0, latestSequence = -1, refreshPromise = null;
   let seekId = 0, pendingSeek = null, sleepPending = null;
+  let lastRangeKey = '', rangeSyncPromise = null;
   const sleepSeconds = () => sleepPending === null ? Number(state.sleepSeconds) || 0 : sleepPending * 60;
   const continuousSleep = () => sleepSeconds() > 0 && (sleepPending !== null || Boolean(state.sleepContinuous));
   const emit = event => element.dispatchEvent(new Event(event));
@@ -32,6 +33,7 @@
     }
     const before = state, oldSleep = sleepSeconds(), oldContinuous = continuousSleep();
     state = { ...state, ...next };
+    if (next.event === 'sleep') lastRangeKey = '';
     if (sleepPending !== null && next.sleepSeconds === sleepPending * 60) sleepPending = null;
     anchoredAt = performance.now();
     if (state.prepared && preparedGeneration !== generation) {
@@ -54,6 +56,7 @@
 
   function prepare(value) {
     source = value.startsWith('data:') ? value : new URL(value, location.href).href;
+    lastRangeKey = '';
     const requested = ++generation;
     sourceId = `${payload.id}:${Date.now()}:${generation}:${Math.random().toString(36).slice(2)}`;
     preparedGeneration = -1;
@@ -75,9 +78,23 @@
     preparePromise.catch(() => {});
   }
 
+  const rangeKey = r => r.start + '|' + r.end + '|' + (r.loop ? 1 : 0) + '|' + (r.drill ? 1 : 0);
   function syncRange() {
-    const range = window.__hwfeeNativeRange?.();
-    return range ? command('range', range) : Promise.resolve();
+    if (!rangeSyncPromise) {
+      rangeSyncPromise = Promise.resolve().then(() => {
+        rangeSyncPromise = null;
+        const range = window.__hwfeeNativeRange?.();
+        if (!range) return;
+        const key = rangeKey(range);
+        if (key === lastRangeKey) return;
+        lastRangeKey = key;
+        return command('range', range).catch(error => {
+          if (lastRangeKey === key) lastRangeKey = '';
+          throw error;
+        });
+      });
+    }
+    return rangeSyncPromise;
   }
 
   Object.defineProperties(element, {
@@ -120,7 +137,13 @@
     return preparePromise.catch(() => {}).then(() => {
       if (!attached || request !== commandId || requestedGeneration !== generation)
         throw new DOMException('播放操作已取消', 'AbortError');
-      return command('play', window.__hwfeeNativeRange?.() || {});
+      const range = window.__hwfeeNativeRange?.() || {};
+      const key = 'start' in range ? rangeKey(range) : '';
+      lastRangeKey = key;
+      return command('play', range).catch(error => {
+        if (lastRangeKey === key) lastRangeKey = '';
+        throw error;
+      });
     });
   };
   element.pause = () => {

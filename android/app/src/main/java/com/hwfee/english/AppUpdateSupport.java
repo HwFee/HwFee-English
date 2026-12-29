@@ -7,6 +7,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -33,7 +34,7 @@ final class AppUpdateSupport {
     private static final String GITHUB_ASSET_SUFFIX = ".githubusercontent.com";
     private static final Pattern VERSION =
             Pattern.compile("^[vV]?(\\d+(?:\\.\\d+)*)(?:[-+][0-9A-Za-z.+-]*)?$");
-    private static final char[] HEX = "0123456789abcdef".toCharArray();
+    private static final Pattern SHA256_HEX = Pattern.compile("[0-9a-f]{64}");
 
     interface UrlPolicy {
         boolean allowDownload(String url);
@@ -161,8 +162,7 @@ final class AppUpdateSupport {
 
     /** Android's org.json.JSONObject#optString returns literal "null" for JSON null values. */
     private static String optText(JSONObject object, String key) {
-        if (object == null || object.isNull(key)) return "";
-        return object.optString(key, "");
+        return JsonSupport.text(object, key);
     }
 
     private static String truncate(String value, int limit) {
@@ -172,52 +172,42 @@ final class AppUpdateSupport {
     }
 
     static boolean isAllowedDownloadUrl(String url) {
-        if (url == null || url.isEmpty()) return false;
-        try {
-            URI uri = new URI(url);
-            String path = uri.getPath();
-            if (path == null || !path.toLowerCase(Locale.US).endsWith(".apk")) {
-                return false;
-            }
-            if (path.contains("/../") || path.endsWith("/..") || path.contains("/./") || path.contains("\\")) {
-                return false;
-            }
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) {
-                return false;
-            }
-            String host = uri.getHost() == null ? "" : uri.getHost();
-            int port = uri.getPort();
-            boolean isGithub = "github.com".equalsIgnoreCase(host)
-                    && (port == -1 || port == 443)
-                    && path.startsWith("/HwFee/HwFee-English/releases/download/");
-            boolean isMirror = MIRROR_HOST.equalsIgnoreCase(host)
-                    && port == MIRROR_PORT
-                    && path.startsWith(MIRROR_DOWNLOAD_PREFIX);
-            return isGithub || isMirror;
-        } catch (Exception error) {
+        URI uri = secureUri(url);
+        if (uri == null) return false;
+        String path = uri.getPath();
+        if (path == null || !path.toLowerCase(Locale.US).endsWith(".apk")
+                || path.contains("/../") || path.endsWith("/..") || path.contains("/./") || path.contains("\\")) {
             return false;
         }
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        int port = uri.getPort();
+        boolean isGithub = "github.com".equals(host) && NetSupport.isDefaultHttpsPort(port)
+                && path.startsWith("/HwFee/HwFee-English/releases/download/");
+        boolean isMirror = MIRROR_HOST.equals(host) && port == MIRROR_PORT
+                && path.startsWith(MIRROR_DOWNLOAD_PREFIX);
+        return isGithub || isMirror;
     }
 
     /** Hosts the app may redirect or download an approved release APK from. */
     static boolean isAllowedAssetHost(String url) {
-        if (url == null || url.isEmpty()) return false;
+        URI uri = secureUri(url);
+        if (uri == null) return false;
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        int port = uri.getPort();
+        boolean validSubdomain = host.length() > GITHUB_ASSET_SUFFIX.length()
+                && host.endsWith(GITHUB_ASSET_SUFFIX)
+                && host.charAt(host.length() - GITHUB_ASSET_SUFFIX.length() - 1) != '.';
+        boolean isGithub = ("github.com".equals(host) || validSubdomain) && NetSupport.isDefaultHttpsPort(port);
+        return isGithub || (MIRROR_HOST.equals(host) && port == MIRROR_PORT);
+    }
+
+    private static URI secureUri(String url) {
+        if (url == null || url.isEmpty()) return null;
         try {
             URI uri = new URI(url);
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) {
-                return false;
-            }
-            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
-            int port = uri.getPort();
-            boolean validSubdomain = host.length() > GITHUB_ASSET_SUFFIX.length()
-                    && host.endsWith(GITHUB_ASSET_SUFFIX)
-                    && host.charAt(host.length() - GITHUB_ASSET_SUFFIX.length() - 1) != '.';
-            boolean isGithub = (host.equals("github.com") || validSubdomain)
-                    && (port == -1 || port == 443);
-            boolean isMirror = MIRROR_HOST.equalsIgnoreCase(host) && port == MIRROR_PORT;
-            return isGithub || isMirror;
+            return NetSupport.isHttps(uri.getScheme(), uri.getUserInfo()) ? uri : null;
         } catch (Exception error) {
-            return false;
+            return null;
         }
     }
 
@@ -225,30 +215,16 @@ final class AppUpdateSupport {
         if (value == null) return "";
         String text = value.trim().toLowerCase(Locale.US);
         if (text.startsWith("sha256:")) text = text.substring(7).trim();
-        if (text.length() != 64) return "";
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return "";
-        }
-        return text;
+        return SHA256_HEX.matcher(text).matches() ? text : "";
     }
 
     static String sha256Hex(File file) throws IOException {
-        try {
+        try (InputStream in = new FileInputStream(file)) {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (FileInputStream in = new FileInputStream(file)) {
-                byte[] buffer = new byte[64 * 1024];
-                int read;
-                while ((read = in.read(buffer)) != -1) digest.update(buffer, 0, read);
-            }
-            byte[] bytes = digest.digest();
-            char[] out = new char[bytes.length * 2];
-            for (int i = 0; i < bytes.length; i++) {
-                int value = bytes[i] & 0xFF;
-                out[i * 2] = HEX[value >>> 4];
-                out[i * 2 + 1] = HEX[value & 0x0F];
-            }
-            return new String(out);
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) digest.update(buffer, 0, read);
+            return IoSupport.hex(digest.digest());
         } catch (NoSuchAlgorithmException missing) {
             throw new IOException("SHA-256 unavailable");
         }

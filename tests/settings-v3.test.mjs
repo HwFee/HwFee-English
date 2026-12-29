@@ -6,20 +6,21 @@ import { JSDOM } from 'jsdom';
 const css = await readFile(new URL('../web/shell.css', import.meta.url), 'utf8');
 const preview = await readFile(new URL('../designs/ux-pm-preview.html', import.meta.url), 'utf8').catch(() => null);
 
-test('draft and saved API keys use the same large filled-circle font while the field stays a native password input', async () => {
+test('draft and saved API keys stay native password inputs using the active UI font with no bundled font assets', async () => {
   const dom = new JSDOM(await readFile(new URL('../web/index.html', import.meta.url), 'utf8'));
+  const fs = await import('node:fs');
   try {
     const input = dom.window.document.getElementById('llmKey');
     assert.equal(input.type, 'password');
     assert.equal(input.autocomplete, 'off');
     assert.equal(input.value, '', 'a saved key is never returned to the field');
-    assert.match(css, /font-family: 'HwFee Password Dots';[\s\S]*unicode-range: U\+2022, U\+25CF/);
-    assert.match(css, /\.field input#llmKey \{[^}]*font-family: 'HwFee Password Dots', var\(--ui\);[^}]*font-size: 13px;[^}]*letter-spacing: 2\.5px/s);
-    assert.match(css, /\.field input#llmKey\.has-saved-key::placeholder \{[^}]*font-family: 'HwFee Password Dots'/);
+    assert.doesNotMatch(css, /@font-face/);
+    assert.match(css, /\.field input#llmKey \{[^}]*font-family: var\(--ui\);[^}]*font-size: 13px;[^}]*letter-spacing: 2\.5px/s);
+    assert.match(css, /\.field input#llmKey\.has-saved-key::placeholder \{[^}]*font-family: var\(--ui\)/);
+    const shellJs = await readFile(new URL('../web/shell.js', import.meta.url), 'utf8');
+    assert.match(shellJs, /••••••••••••/);
+    assert.equal(fs.existsSync(new URL('../web/fonts', import.meta.url)), false, 'no bundled font files remain');
     if (preview) assert.match(preview, /#apiKeyDemo \{[^}]*font-family: 'HwFee Password Dots'/);
-    const font = await readFile(new URL('../web/fonts/PasswordDots.woff2', import.meta.url));
-    assert.equal(font.toString('ascii', 0, 4), 'wOF2');
-    assert.ok(font.length < 4096, 'the mask-only asset does not bundle a second UI font');
   } finally { dom.window.close(); }
 });
 

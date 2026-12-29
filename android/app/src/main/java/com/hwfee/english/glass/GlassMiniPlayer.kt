@@ -1,10 +1,6 @@
 // Floating cross-tab mini player — Glasmio 0.1.7 liquid-glass capsule above the dock.
 package com.hwfee.english.glass
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -25,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,11 +32,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -49,66 +45,43 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hwfee.english.MediaArtwork
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
 import io.github.neoruaa.glasmio.glass.render.Backdrop
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val MAX_ARTWORK_BYTES = 4L * 1024 * 1024
-private const val MAX_ARTWORK_EDGE = 512
-
-private fun miniPlayerIcon(vararg paths: String) = ImageVector.Builder(
-    name = "miniPlayerIcon", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 256f, viewportHeight = 256f)
-    .apply { for (d in paths) addPath(pathData = addPathNodes(d), fill = SolidColor(Color.Black)) }
-    .build()
-
 // Phosphor Icons (MIT, web/icons/PHOSPHOR-LICENSE.txt).
-private val playIcon = miniPlayerIcon(
+private val playIcon = phosphor(
     "M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z")
-private val pauseIcon = miniPlayerIcon(
+private val pauseIcon = phosphor(
     "M200,32H163.33a4,4,0,0,0-4,4V220a4,4,0,0,0,4,4H200a4,4,0,0,0,4-4V36A4,4,0,0,0,200,32Zm-108,4H56a4,4,0,0,0-4,4V216a4,4,0,0,0,4,4H92a4,4,0,0,0,4-4V40A4,4,0,0,0,92,36Z")
-private val closeIcon = miniPlayerIcon(
+private val closeIcon = phosphor(
     "M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z")
 
-/**
- * Local lesson cover decoding only (no remote fetch); mirrors MediaArtwork's bounds,
- * canonical-path containment, 4MB cap and 512px sampling on Dispatchers.IO.
- */
-private fun decodeLocalArtwork(context: Context, source: String): Bitmap? {
-    if (source.isBlank()) return null
-    val uri = Uri.parse(source)
-    if (uri.scheme != null && !"https".equals(uri.scheme, ignoreCase = true)) return null
-    if (!uri.host.isNullOrEmpty() && !"localhost".equals(uri.host, ignoreCase = true)) return null
-    if (uri.userInfo != null) return null
-    val path = uri.path ?: return null
-    if (!path.startsWith("/lessons/")) return null
-    val root = File(context.filesDir, "lessons").canonicalFile
-    val file = File(root, path.removePrefix("/lessons/")).canonicalFile
-    if (!file.path.startsWith(root.path + File.separator)) return null
-    if (!file.isFile || file.length() > MAX_ARTWORK_BYTES) return null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.path, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > MAX_ARTWORK_EDGE) sample *= 2
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeFile(file.path, opts)
-}
-
 @Composable
-fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
-    val snap = GlassMiniPlayerState.state.value
+fun GlassMiniPlayer(collapse: () -> Float, modifier: Modifier = Modifier) {
+    // Ignore progress ticks for text/cover/glass composition; progress draws in graphicsLayer only.
+    val snap by remember {
+        derivedStateOf {
+            val s = GlassMiniPlayerState.state.value
+            if (s.progress == 0f) s else s.copy(progress = 0f)
+        }
+    }
     val dark = GlassState.isDark.value
-    val reveal by animateFloatAsState(
+    val fontFamily = GlassState.fontFamily.value
+    val revealState = animateFloatAsState(
         if (snap.visible) 1f else 0f,
         tween(260, easing = CubicBezierEasing(.22f, .8f, .24f, 1f)),
         label = "miniPlayerReveal")
-    if ((!snap.visible && reveal <= 0.001f) || collapse >= 1f) return
+    val mounted by remember {
+        derivedStateOf { snap.visible || revealState.value > 0.001f }
+    }
+    val collapsed by remember(collapse) { derivedStateOf { collapse() >= 0.999f } }
+    if (!mounted || collapsed) return
 
     val backdrop: Backdrop = LocalGlassBackdrop.current
     val context = LocalContext.current
@@ -118,7 +91,7 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
 
     val artwork by produceState<ImageBitmap?>(null, snap.artworkPath) {
         value = if (snap.artworkPath.isBlank()) null else withContext(Dispatchers.IO) {
-            runCatching { decodeLocalArtwork(context, snap.artworkPath)?.asImageBitmap() }.getOrNull()
+            MediaArtwork.loadLocal(context, snap.artworkPath)?.asImageBitmap()
         }
     }
 
@@ -127,13 +100,15 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp)
-            .padding(bottom = 76.dp)
-            .graphicsLayer {
-                translationY = (140.dp.toPx() * (1f - reveal)) + (140.dp.toPx() * collapse)
-                alpha = (reveal * (1f - collapse)).coerceIn(0f, 1f)
-            }) {
+            .padding(bottom = 76.dp)) {
         GlassSurface(
-            modifier = Modifier.fillMaxWidth().height(54.dp),
+            modifier = Modifier.fillMaxWidth().height(54.dp)
+                .graphicsLayer {
+                    val r = revealState.value
+                    val c = collapse()
+                    translationY = (36.dp.toPx() * (1f - r)) + (140.dp.toPx() * c)
+                    alpha = (r * (1f - c)).coerceIn(0f, 1f)
+                },
             backdrop = backdrop,
             shape = Capsule(),
             material = NavigationGlassMaterial.RegularSmall) {
@@ -163,7 +138,7 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
                                 BasicText(
                                     text = snap.coverLetter.ifBlank { "E" }.take(1),
                                     style = TextStyle(color = Color.White, fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold))
+                                        fontWeight = FontWeight.Bold, fontFamily = fontFamily))
                             }
                         }
                         Column(
@@ -173,13 +148,13 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
                                 text = snap.title.ifBlank { "精听" },
                                 modifier = Modifier.fillMaxWidth(),
                                 style = TextStyle(color = primaryInk, fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold),
+                                    fontWeight = FontWeight.SemiBold, fontFamily = fontFamily),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                             BasicText(
                                 text = snap.subtitle,
                                 modifier = Modifier.fillMaxWidth(),
-                                style = TextStyle(color = secondaryInk, fontSize = 11.sp),
+                                style = TextStyle(color = secondaryInk, fontSize = 11.sp, fontFamily = fontFamily),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }
@@ -225,7 +200,11 @@ fun GlassMiniPlayer(collapse: Float, modifier: Modifier = Modifier) {
                         .background(accent.copy(alpha = 0.18f))) {
                     Box(
                         modifier = Modifier.fillMaxHeight()
-                            .fillMaxWidth(snap.progress.coerceIn(0f, 1f))
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                scaleX = GlassMiniPlayerState.state.value.progress.coerceIn(0f, 1f)
+                            }
                             .background(accent))
                 }
             }

@@ -43,9 +43,7 @@ public class ShanbayPlugin extends Plugin {
         }
         try {
             Vault.put(getContext(), COOKIE, cookie);
-            JSObject out = new JSObject();
-            out.put("saved", true);
-            call.resolve(out);
+            call.resolve(single("saved", true));
         } catch (Exception error) {
             call.reject("保存登录态失败，请稍后重试", "STORAGE_ERROR");
         }
@@ -67,9 +65,7 @@ public class ShanbayPlugin extends Plugin {
         Vault.remove(getContext(), COOKIE);
         getActivity().runOnUiThread(() -> CookieManager.getInstance().removeAllCookies(removed -> {
             CookieManager.getInstance().flush();
-            JSObject out = new JSObject();
-            out.put("cleared", true);
-            call.resolve(out);
+            call.resolve(single("cleared", true));
         }));
     }
 
@@ -83,9 +79,7 @@ public class ShanbayPlugin extends Plugin {
     @ActivityCallback
     private void loginFinished(PluginCall call, ActivityResult result) {
         if (call == null) return;
-        JSObject out = new JSObject();
-        out.put("connected", Vault.has(getContext(), COOKIE));
-        call.resolve(out);
+        call.resolve(single("connected", Vault.has(getContext(), COOKIE)));
     }
 
     /** Authenticated Shanbay request; successful response text is returned verbatim. */
@@ -108,14 +102,16 @@ public class ShanbayPlugin extends Plugin {
         REQUESTS.execute(() -> {
             try {
                 String text = client.request(method, path, body == null ? null : body.toString(), cookie);
-                JSObject out = new JSObject();
-                out.put("body", text);
-                call.resolve(out);
+                call.resolve(single("body", text));
             } catch (ShanbayClient.ShanbayException error) {
                 call.reject(error.getMessage(), error.code);
             } catch (Exception error) {
                 call.reject("网络连接失败，请检查网络后重试", "NETWORK_ERROR");
             }
         });
+    }
+
+    private static JSObject single(String key, Object value) {
+        return new JSObject().put(key, value);
     }
 }

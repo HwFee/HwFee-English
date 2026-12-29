@@ -17,6 +17,11 @@ import android.os.Looper;
 import android.os.Build;
 import android.os.SystemClock;
 import android.os.PowerManager;
+
+import com.getcapacitor.JSObject;
+
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -65,8 +70,8 @@ public class PlaybackService extends Service {
     private boolean destroyed;
     private NativeAudioEngine nativeEngine;
     private long lastNativeUpdate;
-    private java.util.List<Object> metadataIdentity;
-    private java.util.List<Object> notificationIdentity;
+    private List<Object> metadataIdentity;
+    private List<Object> notificationIdentity;
     private Notification cachedNotification;
 
     @Override
@@ -102,8 +107,8 @@ public class PlaybackService extends Service {
             active = true;
             applyNativeState(nativeEngine.snapshot());
             startForeground(NOTIFICATION_ID, buildNotification());
-            com.getcapacitor.JSObject range = null;
-            if (intent.hasExtra("start") && intent.hasExtra("end")) range = new com.getcapacitor.JSObject()
+            JSObject range = null;
+            if (intent.hasExtra("start") && intent.hasExtra("end")) range = new JSObject()
                     .put("start", intent.getDoubleExtra("start", 0)).put("end", intent.getDoubleExtra("end", 0))
                     .put("loop", intent.getBooleanExtra("loop", false))
                     .put("drill", intent.getBooleanExtra("drill", false));
@@ -177,8 +182,7 @@ public class PlaybackService extends Service {
                 clearSleep();
                 nativeEngine.finishSleep();
                 if (!nativeEngine.hasSource()) AudioBridge.evalPause();
-                NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                manager.notify(NOTIFICATION_ID, buildNotification());
+                notifyNotification();
             }
         };
         handler.postDelayed(sleepTask, seconds * 1000L);
@@ -200,7 +204,7 @@ public class PlaybackService extends Service {
         if (nativeEngine.hasSource()) nativeEngine.pause(); else AudioBridge.evalPause();
     }
 
-    private void applyNativeState(com.getcapacitor.JSObject state) {
+    private void applyNativeState(JSObject state) {
         playing = state.optBoolean("playing", false);
         position = Math.round(state.optDouble("position", 0) * 1000);
         duration = Math.round(state.optDouble("duration", 0) * 1000);
@@ -209,7 +213,7 @@ public class PlaybackService extends Service {
         updateArtwork(state.optString("artwork", ""));
     }
 
-    private void onNativeState(com.getcapacitor.JSObject state) {
+    private void onNativeState(JSObject state) {
         if (!active || destroyed) return;
         boolean changed = playing != state.optBoolean("playing", false)
                 || !lesson.equals(state.optString("lesson", ""))
@@ -222,12 +226,12 @@ public class PlaybackService extends Service {
         pushSessionState();
         Notification previous = cachedNotification;
         Notification next = buildNotification();
-        if (next != previous) getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, next);
+        if (next != previous) notify(next);
     }
 
     private void pushSessionState() {
         if (session == null) return;
-        java.util.List<Object> identity = java.util.Arrays.asList(title, artist, duration, lesson, artwork);
+        List<Object> identity = Arrays.asList(title, artist, duration, lesson, artwork);
         if (!identity.equals(metadataIdentity)) {
             MediaMetadata.Builder metadata = new MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, title.isEmpty() ? "精听" : title)
@@ -259,7 +263,7 @@ public class PlaybackService extends Service {
             long minutesLeft = Math.max(0, (sleepEndsAt - SystemClock.elapsedRealtime()) / 60_000L);
             timer = minutesLeft < 1 ? "睡眠定时 · 不到 1 分钟" : "睡眠定时 · 还有 " + minutesLeft + " 分钟";
         }
-        java.util.List<Object> identity = java.util.Arrays.asList(playing, title, artist, artwork, timer);
+        List<Object> identity = Arrays.asList(playing, title, artist, artwork, timer);
         if (identity.equals(notificationIdentity) && cachedNotification != null) return cachedNotification;
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
@@ -274,11 +278,9 @@ public class PlaybackService extends Service {
                         .setShowActionsInCompactView(0, 1));
 
         if (artwork != null) builder.setLargeIcon(artwork);
-        builder.addAction(new Notification.Action.Builder(
-                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                playing ? "暂停" : "播放", command(playing ? ACTION_PAUSE : ACTION_PLAY)).build());
-        builder.addAction(new Notification.Action.Builder(
-                android.R.drawable.ic_menu_close_clear_cancel, "停止", command(ACTION_STOP)).build());
+        builder.addAction(action(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                playing ? "暂停" : "播放", playing ? ACTION_PAUSE : ACTION_PLAY));
+        builder.addAction(action(android.R.drawable.ic_menu_close_clear_cancel, "停止", ACTION_STOP));
 
         if (timer != null) builder.setSubText(timer);
 
@@ -289,6 +291,18 @@ public class PlaybackService extends Service {
         notificationIdentity = identity;
         cachedNotification = builder.build();
         return cachedNotification;
+    }
+
+    private Notification.Action action(int icon, String label, String intentAction) {
+        return new Notification.Action.Builder(icon, label, command(intentAction)).build();
+    }
+
+    private void notifyNotification() {
+        notify(buildNotification());
+    }
+
+    private void notify(Notification notification) {
+        getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification);
     }
 
     private PendingIntent command(String action) {
@@ -312,7 +326,7 @@ public class PlaybackService extends Service {
                 if (destroyed || !active || !source.equals(artworkSource)) return;
                 artwork = loaded;
                 pushSessionState();
-                getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, buildNotification());
+                notifyNotification();
             });
         });
     }

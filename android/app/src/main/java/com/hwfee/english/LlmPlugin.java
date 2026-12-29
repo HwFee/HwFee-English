@@ -37,6 +37,21 @@ public class LlmPlugin extends Plugin {
         REQUESTS.execute(() -> { try { repository(); } catch (Exception ignored) { /* A later request can retry storage. */ } });
     }
 
+    @Override protected void handleOnPause() {
+        flushUsageSafely();
+    }
+
+    @Override protected void handleOnDestroy() {
+        flushUsageSafely();
+    }
+
+    private static void flushUsageSafely() {
+        UsageStore current = usage;
+        if (current != null) {
+            try { current.flush(); } catch (RuntimeException ignored) { /* Usage reporting must never break lifecycle. */ }
+        }
+    }
+
     private LlmRepository repository() {
         synchronized (LlmPlugin.class) {
             if (repository == null) {
@@ -131,11 +146,8 @@ public class LlmPlugin extends Plugin {
     /** Independent Shanbay account quota read, including while sentence requests are blocked. */
     @PluginMethod
     public void getShanbayQuota(PluginCall call) {
-        Object rawForce = call.getData().opt("forceRefresh");
-        if (rawForce != null && !(rawForce instanceof Boolean)) {
-            call.reject("刷新选项必须为布尔值", "INVALID_ARGUMENT"); return;
-        }
-        boolean force = call.getBoolean("forceRefresh", false);
+        Boolean force = forceRefreshOption(call);
+        if (force == null) return;
         String cookie = Vault.get(getContext(), "shanbay.cookie");
         BALANCES.execute(() -> {
             try {
@@ -154,11 +166,8 @@ public class LlmPlugin extends Plugin {
     /** Account balance read with the saved official DeepSeek key; no model or sentence is sent. */
     @PluginMethod
     public void getDeepSeekBalance(PluginCall call) {
-        Object rawForce = call.getData().opt("forceRefresh");
-        if (rawForce != null && !(rawForce instanceof Boolean)) {
-            call.reject("刷新选项必须为布尔值", "INVALID_ARGUMENT"); return;
-        }
-        boolean force = call.getBoolean("forceRefresh", false);
+        Boolean force = forceRefreshOption(call);
+        if (force == null) return;
         String key = Vault.get(getContext(), KEY);
         LlmClient.Config config;
         try { config = new LlmClient.Config(Vault.get(getContext(), BASE), null).requireHttps(); }
@@ -174,6 +183,15 @@ public class LlmPlugin extends Plugin {
             } catch (DeepSeekBalanceClient.Failure error) { call.reject(error.getMessage(), error.code); }
             catch (Exception error) { call.reject("读取 DeepSeek 余额失败，请重试", "BALANCE_ERROR"); }
         });
+    }
+
+    private static Boolean forceRefreshOption(PluginCall call) {
+        Object rawForce = call.getData().opt("forceRefresh");
+        if (rawForce != null && !(rawForce instanceof Boolean)) {
+            call.reject("刷新选项必须为布尔值", "INVALID_ARGUMENT");
+            return null;
+        }
+        return call.getBoolean("forceRefresh", false);
     }
 
     @PluginMethod

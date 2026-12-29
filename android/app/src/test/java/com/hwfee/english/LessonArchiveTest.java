@@ -15,6 +15,7 @@ import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -118,4 +119,113 @@ public class LessonArchiveTest {
     }
 
     private interface ThrowingRunnable { void run() throws Exception; }
+@Test public void dotSegmentsOnNonDirectoryEntriesAreRejectedWithTraversalMessage() throws Exception {
+        String[] invalid = {".", "..", "", "a/..", "sub/../../escape.txt", "sub\\..\\..\\escape2.txt"};
+        for (int i = 0; i < invalid.length; i++) {
+            String name = invalid[i];
+            File output = new File(temporaryFolder.getRoot(), "invalid-dot-" + i);
+            try {
+                LessonArchive.extract(new ByteArrayInputStream(zip(name, bytes("payload")).toByteArray()), output, 4096);
+                fail("Expected rejection for entry [" + name + "]");
+            } catch (IOException expected) {
+                assertEquals("entry [" + name + "]", "压缩包内包含越界路径", expected.getMessage());
+            }
+            assertFalse("outside sibling must never be written for " + name,
+                    new File(temporaryFolder.getRoot(), "escape.txt").exists());
+            assertFalse(new File(temporaryFolder.getRoot(), "escape2.txt").exists());
+        }
+    }
+
+    @Test public void dotAndEmptySegmentsNormalizeLikeCanonicalFileWithoutEscapingBase() throws Exception {
+        File output = temporaryFolder.newFolder("dot-normalization");
+        ByteArrayOutputStream archive = zip(
+                "./", new byte[0],
+                "p//b", bytes("double-slash"),
+                "a/.", bytes("file-at-dot"),
+                "nested/./c", bytes("nested-dot"),
+                "a/../sibling.txt", bytes("after-dotdot"),
+                "dir/", new byte[0],
+                "dir/sub/", new byte[0]);
+        LessonArchive.extract(new ByteArrayInputStream(archive.toByteArray()), output, 4096);
+
+        assertArrayEquals(bytes("double-slash"), Files.readAllBytes(new File(output, "p/b").toPath()));
+        assertTrue("a/. must resolve to baseDir/a without canonical error", new File(output, "a").isFile());
+        assertArrayEquals(bytes("file-at-dot"), Files.readAllBytes(new File(output, "a").toPath()));
+        assertArrayEquals(bytes("nested-dot"), Files.readAllBytes(new File(output, "nested/c").toPath()));
+        assertArrayEquals(bytes("after-dotdot"), Files.readAllBytes(new File(output, "sibling.txt").toPath()));
+        assertTrue(new File(output, "dir/sub").isDirectory());
+    }
+
+    @Test public void emptyOnlyNameNeverOpensBaseDirectoryAsFileOutputStream() throws Exception {
+        File output = new File(temporaryFolder.getRoot(), "empty-name-dest");
+        try {
+            LessonArchive.extract(new ByteArrayInputStream(zip("", bytes("x")).toByteArray()), output, 4096);
+            fail("Expected IOException for empty entry name");
+        } catch (IOException expected) {
+            assertEquals("压缩包内包含越界路径", expected.getMessage());
+        }
+        File[] children = output.listFiles();
+        assertTrue(children == null || children.length == 0);
+    }
+
+    @Test public void rejectsAbsoluteAndDriveQualifiedPaths() throws Exception {
+        String[] names = {"/absolute.txt", "\\leading-backslash.txt", "C:/evil.txt", "c:evil.txt", "Z:\\evil.txt"};
+        for (int i = 0; i < names.length; i++) {
+            File output = new File(temporaryFolder.getRoot(), "abs-" + i);
+            try {
+                LessonArchive.extract(new ByteArrayInputStream(zip(names[i], bytes("x")).toByteArray()), output, 4096);
+                fail("Expected rejection for " + names[i]);
+            } catch (IOException expected) {
+                assertEquals("压缩包内路径无效或过深", expected.getMessage());
+            }
+        }
+    }
+
+    @Test public void hasDotSegmentMatchesEmptyDotAndParentSegmentsOnly() {
+        assertTrue(LessonArchive.hasDotSegment(""));
+        assertTrue(LessonArchive.hasDotSegment("."));
+        assertTrue(LessonArchive.hasDotSegment(".."));
+        assertTrue(LessonArchive.hasDotSegment("./"));
+        assertTrue(LessonArchive.hasDotSegment("a//b"));
+        assertTrue(LessonArchive.hasDotSegment("a/."));
+        assertTrue(LessonArchive.hasDotSegment("a/b/"));
+        assertTrue(LessonArchive.hasDotSegment("a/./b"));
+        assertTrue(LessonArchive.hasDotSegment("a/../b"));
+        assertFalse(LessonArchive.hasDotSegment("..."));
+        assertFalse(LessonArchive.hasDotSegment(".hidden/file..txt"));
+        assertFalse(LessonArchive.hasDotSegment("cet4/lesson/player.html"));
+    }
+
+    @Test public void symlinkedParentInsideDestinationCannotRedirectWritesOutside() throws Exception {
+        File output = temporaryFolder.newFolder("symlink-dest");
+        File outside = temporaryFolder.newFolder("symlink-outside");
+        SymlinkSupport.createOrSkip(new File(output, "linked").toPath(), outside.toPath());
+        try {
+            LessonArchive.extract(new ByteArrayInputStream(zip("linked/evil.txt", bytes("escape")).toByteArray()),
+                    output, 4096);
+        } catch (IOException expected) {
+            // Rejection is expected when canonicalization resolves the symlink outside baseDir.
+        }
+        assertFalse("ZIP extraction must never write through a pre-existing symlink outside dest",
+                new File(outside, "evil.txt").exists());
+    }
+
+    @Test public void partialFailureStopsWritingFurtherEntriesAndEnforcesDepthLimit() throws Exception {
+        File output = new File(temporaryFolder.getRoot(), "partial");
+        ByteArrayOutputStream archive = zip(
+                "ok/first.txt", bytes("first"),
+                "../escape.txt", bytes("escape"),
+                "ok/after.txt", bytes("after"));
+        assertIOException(() -> LessonArchive.extract(new ByteArrayInputStream(archive.toByteArray()), output, 4096));
+        assertArrayEquals(bytes("first"), Files.readAllBytes(new File(output, "ok/first.txt").toPath()));
+        assertFalse(new File(output, "ok/after.txt").exists());
+        assertFalse(new File(temporaryFolder.getRoot(), "escape.txt").exists());
+
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 33; i++) deep.append("d").append('/');
+        deep.append("player.html");
+        assertIOException(() -> LessonArchive.extract(
+                new ByteArrayInputStream(zip(deep.toString(), bytes("x")).toByteArray()),
+                new File(temporaryFolder.getRoot(), "too-deep"), 4096));
+    }
 }

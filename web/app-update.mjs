@@ -47,6 +47,13 @@ export function notesPreview(notes, limit = 180) {
   return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
 }
 
+const DEFAULT_VIEW = {
+  state: '读取中…', ok: false, detail: '检查应用最新版本', notes: '',
+  checkLabel: '检查更新', checkDisabled: true,
+  showAction: false, actionLabel: '', actionDisabled: false, primary: true,
+  meter: null,
+};
+
 export function createUpdateController({ api, doc = document, notify = () => {}, now = () => Date.now() }) {
   const $ = (id) => doc.getElementById(id);
   const el = {
@@ -69,127 +76,78 @@ export function createUpdateController({ api, doc = document, notify = () => {},
   let cancelling = false;
   let revision = 0;
 
-  function currentLabel() {
-    if (info) return formatVersion(info);
-    if (release?.currentVersion) return String(release.currentVersion);
-    return '—';
-  }
+  const currentLabel = () => (info ? formatVersion(info) : release?.currentVersion ? String(release.currentVersion) : '—');
+  const buildView = (patch) => ({ ...DEFAULT_VIEW, ...patch });
 
   function view() {
     const latest = release?.latestVersion ? `v${release.latestVersion}` : '';
-    const out = {
-      state: '读取中…', ok: false, detail: '检查应用最新版本', notes: '',
-      checkLabel: '检查更新', checkDisabled: true,
-      showAction: false, actionLabel: '', actionDisabled: false, primary: true,
-      meter: null,
-    };
     switch (phase) {
       case 'unavailable':
-        out.state = '仅 App 内可用';
-        out.detail = '应用更新仅在 Android App 内可用';
-        break;
-      case 'loading':
-        break;
+        return buildView({ state: '仅 App 内可用', detail: '应用更新仅在 Android App 内可用' });
       case 'idle':
-        out.state = '尚未检查';
-        out.checkDisabled = false;
-        break;
+        return buildView({ state: '尚未检查', checkDisabled: false });
       case 'checking':
-        out.state = '正在检查…';
-        out.detail = '正在查询最新版本…';
-        out.checkLabel = '检查中…';
-        break;
+        return buildView({ state: '正在检查…', detail: '正在查询最新版本…', checkLabel: '检查中…' });
       case 'noRelease':
-        out.state = '暂无发布';
-        out.detail = '暂未发布可用版本';
-        out.checkDisabled = false;
-        break;
+        return buildView({ state: '暂无发布', detail: '暂未发布可用版本', checkDisabled: false });
       case 'current':
-        out.state = '已是最新';
-        out.ok = true;
-        out.detail = latest ? `最新版本 ${latest}` : '当前已是最新版本';
-        out.checkDisabled = false;
-        break;
+        return buildView({ state: '已是最新', ok: true, detail: latest ? `最新版本 ${latest}` : '当前已是最新版本', checkDisabled: false });
       case 'missing':
-        out.state = '缺少安装包';
-        out.detail = `发现新版本 ${latest}，但发布中暂无 APK 安装包`;
-        out.checkDisabled = false;
-        break;
+        return buildView({ state: '缺少安装包', detail: `发现新版本 ${latest}，但发布中暂无 APK 安装包`, checkDisabled: false });
       case 'available': {
         const sizeText = formatBytes(release?.apkSize) || '大小未知';
-        out.state = '发现新版本';
-        out.ok = true;
-        out.detail = latest ? `新版本 ${latest} · 安装包 ${sizeText}` : `安装包 ${sizeText}`;
-        out.notes = notesPreview(release?.notes);
-        out.checkDisabled = false;
-        out.showAction = true;
-        out.actionLabel = '下载更新';
-        break;
+        return buildView({
+          state: '发现新版本', ok: true,
+          detail: latest ? `新版本 ${latest} · 安装包 ${sizeText}` : `安装包 ${sizeText}`,
+          notes: notesPreview(release?.notes),
+          checkDisabled: false, showAction: true, actionLabel: '下载更新',
+        });
       }
       case 'downloading':
-        out.state = cancelling ? '正在取消…' : '正在下载';
-        out.detail = progressText(progress);
-        out.meter = progressPercent(progress);
-        out.showAction = true;
-        out.actionLabel = cancelling ? '取消中…' : '取消下载';
-        out.actionDisabled = cancelling;
-        out.primary = false;
-        break;
+        return buildView({
+          state: cancelling ? '正在取消…' : '正在下载',
+          detail: progressText(progress),
+          meter: progressPercent(progress),
+          showAction: true, actionLabel: cancelling ? '取消中…' : '取消下载',
+          actionDisabled: cancelling, primary: false,
+        });
       case 'ready': {
         const sizeText = formatBytes(downloadedSize || release?.apkSize);
         const heading = latest ? `新版本 ${latest} 安装包已就绪` : '新版本安装包已就绪';
-        out.state = '已下载';
-        out.ok = true;
-        out.detail = sizeText ? `${heading} · ${sizeText}` : heading;
-        out.checkDisabled = false;
-        out.showAction = true;
-        out.actionLabel = '安装更新';
-        break;
+        return buildView({
+          state: '已下载', ok: true,
+          detail: sizeText ? `${heading} · ${sizeText}` : heading,
+          checkDisabled: false, showAction: true, actionLabel: '安装更新',
+        });
       }
       case 'installing':
-        out.state = '正在打开安装器…';
-        out.detail = '正在唤起系统安装器…';
-        out.showAction = true;
-        out.actionLabel = '安装更新';
-        out.actionDisabled = true;
-        break;
+        return buildView({
+          state: '正在打开安装器…', detail: '正在唤起系统安装器…',
+          showAction: true, actionLabel: '安装更新', actionDisabled: true,
+        });
       case 'permission':
-        out.state = '等待系统授权';
-        out.detail = '请在系统设置中允许本应用安装未知应用，返回后再次点按「安装更新」';
-        out.checkDisabled = false;
-        out.showAction = true;
-        out.actionLabel = '安装更新';
-        break;
+        return buildView({
+          state: '等待系统授权',
+          detail: '请在系统设置中允许本应用安装未知应用，返回后再次点按「安装更新」',
+          checkDisabled: false, showAction: true, actionLabel: '安装更新',
+        });
       case 'installed':
-        out.state = '已打开安装器';
-        out.ok = true;
-        out.detail = '请在系统安装器中确认更新；安装完成后重新打开应用';
-        out.checkDisabled = false;
-        out.showAction = true;
-        out.actionLabel = '再次安装';
-        out.primary = false;
-        break;
+        return buildView({
+          state: '已打开安装器', ok: true,
+          detail: '请在系统安装器中确认更新；安装完成后重新打开应用',
+          checkDisabled: false, showAction: true, actionLabel: '再次安装', primary: false,
+        });
       case 'error':
         if (failedAt === 'download') {
-          out.state = '下载失败';
-          out.detail = error || '下载更新包失败';
-          out.checkDisabled = false;
-          out.showAction = true;
-          out.actionLabel = '重新下载';
-        } else if (failedAt === 'install') {
-          out.state = '安装未启动';
-          out.detail = error || '无法打开系统安装器';
-          out.checkDisabled = false;
-          out.showAction = true;
-          out.actionLabel = '安装更新';
-        } else {
-          out.state = '检查失败';
-          out.detail = error || '检查更新失败';
-          out.checkDisabled = false;
+          return buildView({ state: '下载失败', detail: error || '下载更新包失败', checkDisabled: false, showAction: true, actionLabel: '重新下载' });
         }
-        break;
+        if (failedAt === 'install') {
+          return buildView({ state: '安装未启动', detail: error || '无法打开系统安装器', checkDisabled: false, showAction: true, actionLabel: '安装更新' });
+        }
+        return buildView({ state: '检查失败', detail: error || '检查更新失败', checkDisabled: false });
+      default:
+        return DEFAULT_VIEW;
     }
-    return out;
   }
 
   function render() {
@@ -197,7 +155,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
     const v = view();
     el.current.textContent = currentLabel();
     el.state.textContent = v.state;
-    el.state.className = 'state' + (v.ok ? ' is-ok' : '');
+    el.state.className = v.ok ? 'state is-ok' : 'state';
     el.detail.textContent = v.detail;
     if (el.notes) {
       el.notes.textContent = v.notes;
@@ -205,8 +163,8 @@ export function createUpdateController({ api, doc = document, notify = () => {},
     }
     if (el.meter && el.fill) {
       const showMeter = v.meter !== null;
-      el.meter.hidden = !showMeter;
       const percent = showMeter ? v.meter : 0;
+      el.meter.hidden = !showMeter;
       el.fill.style.width = percent + '%';
       el.meter.setAttribute('aria-valuenow', String(percent));
     }
@@ -255,10 +213,9 @@ export function createUpdateController({ api, doc = document, notify = () => {},
       release = result || null;
       checkedAt = now();
       downloadedSize = 0;
-      if (!result || result.noRelease) phase = 'noRelease';
-      else if (result.hasUpdate) phase = 'available';
-      else if (result.missingAsset) phase = 'missing';
-      else phase = 'current';
+      phase = !result || result.noRelease ? 'noRelease'
+        : result.hasUpdate ? 'available'
+          : result.missingAsset ? 'missing' : 'current';
     } catch (failure) {
       if (current !== revision) return;
       checkedAt = now();
@@ -266,10 +223,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
       error = failure?.message || '检查更新失败';
       phase = 'error';
     } finally {
-      if (current === revision) {
-        pending = false;
-        render();
-      }
+      if (current === revision) { pending = false; render(); }
     }
   }
 
@@ -298,11 +252,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
         phase = 'error';
       }
     } finally {
-      if (current === revision) {
-        cancelling = false;
-        pending = false;
-        render();
-      }
+      if (current === revision) { cancelling = false; pending = false; render(); }
     }
   }
 
@@ -313,10 +263,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
     try {
       await api.cancelDownload();
     } catch {
-      if (phase === 'downloading') {
-        cancelling = false;
-        render();
-      }
+      if (phase === 'downloading') { cancelling = false; render(); }
     }
   }
 
@@ -352,10 +299,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
       error = failure?.message || '无法打开系统安装器';
       phase = 'error';
     } finally {
-      if (current === revision) {
-        pending = false;
-        render();
-      }
+      if (current === revision) { pending = false; render(); }
     }
   }
 
@@ -392,9 +336,7 @@ export function createUpdateController({ api, doc = document, notify = () => {},
       render();
       return;
     }
-    if (!info && !infoFailed) {
-      await loadInfo();
-    }
+    if (!info && !infoFailed) await loadInfo();
     if (pending) return;
     const stale = now() - checkedAt >= UPDATE_CHECK_TTL;
     const settled = phase === 'idle' || phase === 'current' || phase === 'noRelease'

@@ -33,9 +33,9 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @CapacitorPlugin(name = "AppUpdate")
 public class AppUpdatePlugin extends Plugin {
-    private static final ExecutorService REQUESTS = Executors.newFixedThreadPool(2, daemon("hwfee-update-check"));
-    private static final ExecutorService DOWNLOADS = Executors.newSingleThreadExecutor(daemon("hwfee-update-download"));
-    private static final ExecutorService INSTALLS = Executors.newSingleThreadExecutor(daemon("hwfee-update-install"));
+    private static final ExecutorService REQUESTS = Executors.newFixedThreadPool(2, NetSupport.daemonThreadFactory("hwfee-update-check"));
+    private static final ExecutorService DOWNLOADS = Executors.newSingleThreadExecutor(NetSupport.daemonThreadFactory("hwfee-update-download"));
+    private static final ExecutorService INSTALLS = Executors.newSingleThreadExecutor(NetSupport.daemonThreadFactory("hwfee-update-install"));
 
     private final AppUpdateClient client = new AppUpdateClient();
     private volatile AppUpdateSupport.Release checkedRelease;
@@ -45,24 +45,14 @@ public class AppUpdatePlugin extends Plugin {
     private final AtomicBoolean cancelDownload = new AtomicBoolean(false);
     private final AtomicReference<HttpURLConnection> activeConnection = new AtomicReference<>();
 
-    private static java.util.concurrent.ThreadFactory daemon(String name) {
-        return runnable -> {
-            Thread thread = new Thread(runnable, name);
-            thread.setDaemon(true);
-            return thread;
-        };
-    }
-
     /** Current installed version, for display next to the available update. */
     @PluginMethod
     public void getInfo(PluginCall call) {
         try {
-            PackageInfo info = getContext().getPackageManager()
-                    .getPackageInfo(getContext().getPackageName(), 0);
+            PackageInfo info = packageInfo();
             JSObject out = new JSObject();
             out.put("versionName", info.versionName == null ? "" : info.versionName);
-            out.put("versionCode", Build.VERSION.SDK_INT >= 28
-                    ? (int) info.getLongVersionCode() : info.versionCode);
+            out.put("versionCode", versionCodeOf(info));
             call.resolve(out);
         } catch (Exception error) {
             call.reject("读取应用版本失败", "INFO_FAILED");
@@ -78,11 +68,7 @@ public class AppUpdatePlugin extends Plugin {
                 AppUpdateClient.CheckResult result = client.check(current);
                 if (result.noRelease) {
                     checkedRelease = null;
-                    if (!downloading.get()) {
-                        downloadedFile = null;
-                        downloadedRelease = null;
-                        AppUpdateClient.pruneUpdatesDir(updatesDir(), null);
-                    }
+                    if (!downloading.get()) resetDownloaded(true);
                     JSObject out = baseInfo(current);
                     out.put("noRelease", true);
                     out.put("hasUpdate", false);
@@ -94,12 +80,9 @@ public class AppUpdatePlugin extends Plugin {
                 checkedRelease = release;
                 if (!downloading.get()) {
                     if (!release.hasUpdate) {
-                        downloadedFile = null;
-                        downloadedRelease = null;
-                        AppUpdateClient.pruneUpdatesDir(updatesDir(), null);
+                        resetDownloaded(true);
                     } else if (downloadedRelease != null && !sameRelease(downloadedRelease, release)) {
-                        downloadedFile = null;
-                        downloadedRelease = null;
+                        resetDownloaded(false);
                     }
                 }
                 JSObject out = baseInfo(current);
@@ -130,8 +113,10 @@ public class AppUpdatePlugin extends Plugin {
     @PluginMethod
     public void download(PluginCall call) {
         AppUpdateSupport.Release release = checkedRelease;
-        if (release == null || !release.hasUpdate || release.apkUrl.isEmpty()) {
-            call.reject("请先检查更新", "NO_UPDATE");
+        try {
+            AppUpdateClient.requireDownloadable(release);
+        } catch (AppUpdateClient.Failure failure) {
+            call.reject(failure.getMessage(), failure.code);
             return;
         }
         if (!downloading.compareAndSet(false, true)) {
@@ -190,27 +175,17 @@ public class AppUpdatePlugin extends Plugin {
         }
         INSTALLS.execute(() -> {
             if (file.length() <= 0 || (release.apkSize > 0 && file.length() != release.apkSize)) {
-                file.delete();
-                downloadedFile = null;
-                downloadedRelease = null;
-                call.reject("更新包不完整，请重新下载", "NOT_DOWNLOADED");
+                rejectCorruptDownload(file, "更新包不完整，请重新下载", "NOT_DOWNLOADED", call);
                 return;
             }
-            if (!release.sha256.isEmpty()) {
-                try {
-                    if (!release.sha256.equalsIgnoreCase(AppUpdateSupport.sha256Hex(file))) {
-                        file.delete();
-                        downloadedFile = null;
-                        downloadedRelease = null;
-                        call.reject("更新包校验失败，请重新下载", "DIGEST_MISMATCH");
-                        return;
-                    }
-                } catch (IOException error) {
-                    downloadedFile = null;
-                    downloadedRelease = null;
-                    call.reject("更新包校验失败，请重新下载", "NOT_DOWNLOADED");
+            try {
+                if (!AppUpdateClient.matchesSha256(file, release.sha256)) {
+                    rejectCorruptDownload(file, "更新包校验失败，请重新下载", "DIGEST_MISMATCH", call);
                     return;
                 }
+            } catch (IOException error) {
+                rejectCorruptDownload(file, "更新包校验失败，请重新下载", "NOT_DOWNLOADED", call);
+                return;
             }
             Activity activity = getActivity();
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
@@ -237,10 +212,7 @@ public class AppUpdatePlugin extends Plugin {
                                 return;
                             }
                         }
-                        JSObject out = new JSObject();
-                        out.put("needsPermission", true);
-                        out.put("started", false);
-                        call.resolve(out);
+                        call.resolve(installResult(true, false));
                         return;
                     }
                     Uri uri = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
@@ -254,10 +226,7 @@ public class AppUpdatePlugin extends Plugin {
                         installer.setClipData(ClipData.newRawUri("apk", uri));
                     }
                     activity.startActivity(installer);
-                    JSObject out = new JSObject();
-                    out.put("needsPermission", false);
-                    out.put("started", true);
-                    call.resolve(out);
+                    call.resolve(installResult(false, true));
                 } catch (ActivityNotFoundException missing) {
                     call.reject("没有可用的系统安装器", "NO_INSTALLER");
                 } catch (Exception error) {
@@ -267,17 +236,33 @@ public class AppUpdatePlugin extends Plugin {
         });
     }
 
+    private void rejectCorruptDownload(File file, String message, String code, PluginCall call) {
+        file.delete();
+        resetDownloaded(false);
+        call.reject(message, code);
+    }
+
+    private void resetDownloaded(boolean prune) {
+        downloadedFile = null;
+        downloadedRelease = null;
+        if (prune) AppUpdateClient.pruneUpdatesDir(updatesDir(), null);
+    }
+
+    private PackageInfo packageInfo() throws Exception {
+        return getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+    }
+
+    private static int versionCodeOf(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= 28 ? (int) info.getLongVersionCode() : info.versionCode;
+    }
+
     private File updatesDir() {
         return new File(getContext().getCacheDir(), "updates");
     }
 
     private void disconnectActiveConnection() {
         HttpURLConnection conn = activeConnection.getAndSet(null);
-        if (conn != null) {
-            REQUESTS.execute(() -> {
-                try { conn.disconnect(); } catch (RuntimeException ignored) { /* best-effort abort */ }
-            });
-        }
+        if (conn != null) REQUESTS.execute(() -> NetSupport.disconnect(conn));
     }
 
     private static boolean sameRelease(AppUpdateSupport.Release a, AppUpdateSupport.Release b) {
@@ -302,6 +287,13 @@ public class AppUpdatePlugin extends Plugin {
         return out;
     }
 
+    private static JSObject installResult(boolean needsPermission, boolean started) {
+        JSObject out = new JSObject();
+        out.put("needsPermission", needsPermission);
+        out.put("started", started);
+        return out;
+    }
+
     private void notifyProgress(long loaded, long total, boolean done) {
         JSObject progress = new JSObject();
         progress.put("loaded", loaded);
@@ -312,8 +304,7 @@ public class AppUpdatePlugin extends Plugin {
 
     private String currentVersionName() {
         try {
-            PackageInfo info = getContext().getPackageManager()
-                    .getPackageInfo(getContext().getPackageName(), 0);
+            PackageInfo info = packageInfo();
             return info.versionName == null ? "" : info.versionName;
         } catch (Exception error) {
             return "";

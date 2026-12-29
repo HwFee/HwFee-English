@@ -13,6 +13,7 @@ import org.robolectric.annotation.Config;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -75,6 +76,20 @@ public class LlmRepositoryTest {
         assertNotEquals(id, LlmRepository.cacheId("translation", config, "hello."));
         assertNotEquals(id, LlmRepository.cacheId("translation", new LlmClient.Config("https://other.invalid", "test-model"), "Hello."));
         assertNotEquals(id, LlmRepository.cacheId("translation", new LlmClient.Config(config.baseUrl, "other-model"), "Hello."));
+
+        // cacheId must be byte-identical to the original JSONArray-built identity for special chars.
+        String[] tricky = {"Hello \"world\" \\ path", "Line\nTab\tCR\r", "Emoji \uD83D\uDE00 and CJK 中\u3000文", "</script>\u0001\u001f"};
+        String[] bases = {null, "https://example.com/v1/sub", config.baseUrl};
+        String[] models = {null, "model/with space", "模型\"X\"", "deepseek-flash"};
+        for (String base : bases) for (String model : models) for (String text : tricky) {
+            LlmClient.Config c = new LlmClient.Config(base, model);
+            for (String task : new String[]{"translation", "analysis"}) {
+                String expected = IoSupport.sha256Hex(new org.json.JSONArray()
+                        .put(task.equals("analysis") ? "v3" : "v1").put(task).put(c.baseUrl).put(c.model)
+                        .put(LlmRepository.sentence(text)).toString());
+                assertEquals(expected, LlmRepository.cacheId(task, c, text));
+            }
+        }
     }
 
     @Test public void expiresAfterThirtyDaysAndDoesNotExtendLifeWhenRead() {
@@ -194,5 +209,41 @@ public class LlmRepositoryTest {
             assertEquals(1, progress.getInt("completed"));
             assertEquals(1, server.getRequestCount());
         } finally { worker.shutdownNow(); }
+    }
+
+    @Test public void fullyCachedPretranslateNeedsNoProviderAndReturnsExactExpiryWithDuplicateIds() throws Exception {
+        long created = System.currentTimeMillis() - 60_000;
+        List<String> sources = new ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            String text = "Already cached sentence " + i + ".";
+            sources.add(text);
+            cache.put(LlmRepository.cacheId("translation", config, text), "译文 " + i, created + i);
+        }
+        sources.add("Already cached sentence 3.");
+        JSONObject result = repository.pretranslate(null, config, sources, () -> true);
+        assertEquals(25, result.getInt("total"));
+        assertEquals(25, result.getInt("completed"));
+        assertEquals(25, result.getInt("cached"));
+        assertEquals(0, result.getInt("translated"));
+        assertFalse(result.getBoolean("stopped"));
+        assertEquals(created + LlmCache.RETENTION_MS, result.getLong("expiresAt"));
+        assertEquals(0, server.getRequestCount());
+        assertTrue(repository.request("translation", null, config, "Already cached sentence 24.").cached);
+    }
+
+    @Test public void getManySemanticsAlignWithIndividualLookupsForMixedCacheRows() {
+        long now = System.currentTimeMillis();
+        cache.put("a", "A", now);
+        cache.getWritableDatabase().execSQL("INSERT OR REPLACE INTO answers(id,value,created) VALUES(?,?,?)",
+                new Object[]{"b", "B", now - 50_000L});
+        List<String> ids = Arrays.asList("a", "b", "missing", "a", null);
+        Map<String, String> batch = cache.getMany(ids, now);
+        for (String id : ids) {
+            if (id == null) assertFalse(batch.containsKey(null));
+            else assertEquals(cache.get(id, now), batch.get(id));
+        }
+        assertEquals(2, batch.size());
+        assertEquals("A", batch.get("a"));
+        assertEquals("B", batch.get("b"));
     }
 }

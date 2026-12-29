@@ -1,14 +1,27 @@
 export const CATEGORY_BITS = { today: 1, wordbook: 2, learned: 4, unlearned: 8 };
 
+const SIMPLE_WORD = /^[a-z][a-z'-]*$/;
+const KEY_CACHE_LIMIT = 16384;
+const keyCache = new Map();
+
 /** Normalize typography, not morphology: provider-supplied inflections remain authoritative. */
 export function vocabularyKey(word) {
-  return String(word ?? '').normalize('NFC').trim().toLowerCase()
+  const raw = String(word ?? '');
+  const cached = keyCache.get(raw);
+  if (cached !== undefined) return cached;
+  const key = SIMPLE_WORD.test(raw) ? raw : raw.normalize('NFC').trim().toLowerCase()
     .replace(/[’‘ʼ]/g, "'").replace(/[‐‑]/g, '-');
+  if (keyCache.size >= KEY_CACHE_LIMIT) keyCache.clear();
+  keyCache.set(raw, key);
+  return key;
 }
 
 export function vocabularyMask(word, masks) {
   const key = vocabularyKey(word);
-  return masks.get(key) || (/\S's$/.test(key) ? masks.get(key.slice(0, -2)) : 0) || 0;
+  const direct = masks.get(key) || 0;
+  if (direct) return direct;
+  return (key.length > 2 && key.endsWith("'s") && /\S/.test(key[key.length - 3])
+    ? masks.get(key.slice(0, -2)) : 0) || 0;
 }
 
 /** A missing or malformed check must never be treated as "not in the wordbook". */
@@ -53,7 +66,16 @@ export async function fetchVocabularyWithCounts(fetchPage, { pageSize = 1000, ma
       syncDate = payload.date;
     }
     const list = payload.vocabs;
-    const signature = JSON.stringify(list);
+    // Compact page fingerprint: avoids allocating and retaining ~100 KB JSON strings per page.
+    let hash = 2166136261;
+    for (let i = 0; i < list.length; i++) {
+      const text = String(list[i]?.vocab ?? '') + ':' + list[i]?.categories + ';';
+      for (let j = 0; j < text.length; j++) {
+        hash ^= text.charCodeAt(j);
+        hash = Math.imul(hash, 16777619);
+      }
+    }
+    const signature = `${list.length}:${hash >>> 0}:${list[0]?.vocab}:${list[list.length - 1]?.vocab}`;
     if (list.length && pageSignatures.has(signature)) throw new Error('扇贝生词分页没有前进');
     if (list.length) pageSignatures.add(signature);
     if (list.length === 0 && fetched < total) throw new Error('扇贝生词分页提前结束');
@@ -64,13 +86,16 @@ export async function fetchVocabularyWithCounts(fetchPage, { pageSize = 1000, ma
       if (!Number.isSafeInteger(mask) || mask < 0) throw new Error('扇贝生词分类格式无效');
       if (!Array.isArray(item.variants ?? [])) throw new Error('扇贝生词变形格式无效');
       const words = [item.vocab, ...(item.variants ?? [])];
-      families.push(words.map(vocabularyKey));
-      for (const value of words) {
+      const keys = new Array(words.length);
+      for (let i = 0; i < words.length; i++) {
+        const value = words[i];
         if (typeof value !== 'string' || !value.trim()) throw new Error('扇贝生词词条为空');
         const word = vocabularyKey(value);
+        keys[i] = word;
         masks.set(word, (masks.get(word) || 0) | mask);
       }
-      const headword = vocabularyKey(item.vocab);
+      families.push(keys);
+      const headword = keys[0];
       headwords.set(headword, (headwords.get(headword) || 0) | mask);
     }
 
@@ -84,9 +109,12 @@ export async function fetchVocabularyWithCounts(fetchPage, { pageSize = 1000, ma
   const counts = {};
   for (const name of Object.keys(CATEGORY_BITS)) {
     counts[name] = 0;
-    for (const mask of headwords.values()) {
-      if (mask & CATEGORY_BITS[name]) counts[name] += 1;
-    }
+  }
+  for (const mask of headwords.values()) {
+    if (mask & CATEGORY_BITS.today) counts.today += 1;
+    if (mask & CATEGORY_BITS.wordbook) counts.wordbook += 1;
+    if (mask & CATEGORY_BITS.learned) counts.learned += 1;
+    if (mask & CATEGORY_BITS.unlearned) counts.unlearned += 1;
   }
   return { entries: [...masks.entries()], counts, families, coveredCategories, syncDate, degraded };
 }

@@ -17,8 +17,6 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -86,17 +84,21 @@ final class NativeAudioEngine {
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (now - lastPageUpdate >= 200) { lastPageUpdate = now; emit(""); }
                 if (playing() || seeking) {
-                    long delay = 25;
-                    if (!continuousSleep() && !bounded && !seeking && rangeEnd > rangeStart) {
-                        // Poll more closely at the boundary, including faster playback.
-                        // A fixed 25 ms tick could already be inside the next word.
-                        delay = Math.max(1, Math.min(25, (long) Math.ceil((rangeEnd - position) / (double) rate) - 10));
-                    }
-                    handler.postDelayed(this, delay);
+                    handler.postDelayed(this, tickerDelayMs(continuousSleep(), bounded, seeking,
+                            rangeStart, rangeEnd, position, rate));
                 }
             } catch (IllegalStateException failure) { fail("原生音频状态已失效，请重新播放"); }
         }
     };
+
+    static long tickerDelayMs(boolean sleepContinuous, boolean bounded, boolean seeking,
+                              long rangeStart, long rangeEnd, long position, float rate) {
+        if (!sleepContinuous && !bounded && rangeEnd > rangeStart) {
+            return Math.max(1, Math.min(25, (long) Math.ceil((rangeEnd - position) / (double) rate) - 10));
+        }
+        if (seeking) return 25;
+        return 200;
+    }
     private final AudioManager.OnAudioFocusChangeListener focus = change -> execute(() -> {
         if (change == AudioManager.AUDIOFOCUS_GAIN) {
             if (resumeOnFocus) {
@@ -200,10 +202,8 @@ final class NativeAudioEngine {
             int comma = source.indexOf(',');
             if (comma < 0 || !source.substring(0, comma).endsWith(";base64") || source.length() > 64 * 1024 * 1024)
                 throw new IllegalArgumentException("内嵌音频无效");
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
-            StringBuilder key = new StringBuilder();
-            for (byte b : digest) key.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
-            File file = new File(context.getCacheDir(), "native-audio-" + key + ".mp4");
+            String hex = IoSupport.sha256Hex(source);
+            File file = new File(context.getCacheDir(), "native-audio-" + hex + ".mp4");
             if (!file.isFile()) try (FileOutputStream out = new FileOutputStream(file)) {
                 out.write(Base64.decode(source.substring(comma + 1), Base64.DEFAULT));
             }
@@ -247,6 +247,7 @@ final class NativeAudioEngine {
                 if (player != ready) return;
                 seeking = false; position = decoderStart + ready.getCurrentPosition();
                 emit("seeked");
+                if (playing()) { handler.removeCallbacks(ticker); handler.post(ticker); }
                 if (wanted && !playing() && ensureRangeDecoder()) startPrepared();
             });
             decoder.setOnCompletionListener(ready -> {

@@ -49,6 +49,25 @@ public class LlmClientTest {
                 new JSONObject().put("finish_reason", "stop").put("message", new JSONObject().put("content", content)))).toString()));
     }
 
+    @Test public void decodesGzipTranslationAndModelsAndFailsClosedOnMalformedGzip() throws Exception {
+        java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+        String payload = new JSONObject().put("choices", new JSONArray().put(
+                new JSONObject().put("finish_reason", "stop").put("message",
+                        new JSONObject().put("content", "压缩译文")))).toString();
+        try (java.util.zip.GZIPOutputStream zip = new java.util.zip.GZIPOutputStream(raw)) {
+            zip.write(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        server.enqueue(new MockResponse().setHeader("Content-Encoding", "gzip")
+                .setBody(new okio.Buffer().write(raw.toByteArray())));
+        assertEquals("压缩译文", client.translate(KEY, config(), "Compressed hello."));
+        assertEquals("gzip", server.takeRequest(1, TimeUnit.SECONDS).getHeader("Accept-Encoding"));
+
+        server.enqueue(new MockResponse().setHeader("Content-Encoding", "gzip").setBody("corrupt gzip header"));
+        assertEquals("无法连接翻译接口，请检查网络和接口地址",
+                assertThrows(LlmClient.TranslationException.class,
+                        () -> client.translate(KEY, config(), "Bad gzip.")).getMessage());
+    }
+
     @Test public void analysisReturnsValidatedRolesAndUtf16OffsetsWithTheConfiguredProvider() throws Exception {
         enqueueAnswer("```json\n" + validAnalysis() + "\n```");
         JSONObject result = client.analyze(KEY, config(), "  Birds\nfly.  ");

@@ -3,14 +3,13 @@ package com.hwfee.english;
 import org.json.JSONException;
 
 import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -23,6 +22,11 @@ final class AppUpdateClient {
     static final int MAX_RELEASE_BYTES = 256 * 1024;
     static final int MAX_REDIRECTS = 5;
     static final long PROGRESS_INTERVAL_MS = 200;
+    private static final String NETWORK_MESSAGE = "无法连接更新服务，请检查网络后重试";
+    private static final String INVALID_RESPONSE_MESSAGE = "更新信息格式无效，请稍后重试";
+    private static final String SIZE_MISMATCH_MESSAGE = "下载文件大小异常，请重试";
+    private static final Map<String, String> DOWNLOAD_HEADERS = NetSupport.headers(
+            "Accept", "application/octet-stream", "Accept-Encoding", "identity", "User-Agent", "HwFee-English/update");
 
     private final String[] releasesApis;
     private final AppUpdateSupport.UrlPolicy policy;
@@ -106,7 +110,7 @@ final class AppUpdateClient {
 
     CheckResult check(String currentVersion) throws Failure {
         if (releasesApis.length == 0) {
-            throw new Failure("NETWORK_ERROR", "无法连接更新服务，请检查网络后重试");
+            throw new Failure("NETWORK_ERROR", NETWORK_MESSAGE);
         }
         Failure lastFailure = null;
         boolean sawNoRelease = false;
@@ -123,34 +127,31 @@ final class AppUpdateClient {
         if (sawNoRelease && lastFailure == null) {
             return new CheckResult(true, null);
         }
-        throw lastFailure != null ? lastFailure
-                : new Failure("NETWORK_ERROR", "无法连接更新服务，请检查网络后重试");
+        throw lastFailure != null ? lastFailure : new Failure("NETWORK_ERROR", NETWORK_MESSAGE);
     }
 
     private CheckResult checkSingle(String apiUrl, String currentVersion) throws Failure {
-        HttpURLConnection connection = null;
+        HttpURLConnection connection;
         try {
-            connection = (HttpURLConnection) new URL(apiUrl).openConnection();
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(checkConnectTimeoutMs);
-            connection.setReadTimeout(checkReadTimeoutMs);
-            connection.setUseCaches(false);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept", "application/vnd.github+json, application/json");
-            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-            connection.setRequestProperty("User-Agent", "HwFee-English/" + currentVersion);
-            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection = NetSupport.open(apiUrl, "GET", checkConnectTimeoutMs, checkReadTimeoutMs,
+                    NetSupport.headers("Accept", "application/vnd.github+json, application/json",
+                            "X-GitHub-Api-Version", "2022-11-28", "User-Agent", "HwFee-English/" + currentVersion,
+                            "Accept-Encoding", "identity"), false);
+        } catch (IOException | RuntimeException error) {
+            throw new Failure("NETWORK_ERROR", NETWORK_MESSAGE);
+        }
+        try {
             int status = connection.getResponseCode();
             if (status == 404) {
-                drainQuietly(connection.getErrorStream());
+                NetSupport.drainQuietly(connection.getErrorStream());
                 return new CheckResult(true, null);
             }
             if (status == 403 || status == 429) {
-                drainQuietly(connection.getErrorStream());
+                NetSupport.drainQuietly(connection.getErrorStream());
                 throw new Failure("RATE_LIMITED", "GitHub 更新服务暂时限流，请稍后再试");
             }
             if (status != 200) {
-                drainQuietly(connection.getErrorStream());
+                NetSupport.drainQuietly(connection.getErrorStream());
                 throw new Failure("NETWORK_ERROR", "检查更新失败（HTTP " + status + "）");
             }
             String body = readText(connection.getInputStream(), MAX_RELEASE_BYTES);
@@ -158,27 +159,23 @@ final class AppUpdateClient {
             try {
                 release = AppUpdateSupport.parseRelease(body, currentVersion, policy);
             } catch (JSONException invalid) {
-                throw new Failure("INVALID_RESPONSE", "更新信息格式无效，请稍后重试");
+                throw new Failure("INVALID_RESPONSE", INVALID_RESPONSE_MESSAGE);
             }
-            if (release.draft || release.prerelease) {
-                return new CheckResult(true, null);
-            }
-            return new CheckResult(false, release);
+            return release.draft || release.prerelease
+                    ? new CheckResult(true, null) : new CheckResult(false, release);
         } catch (Failure failure) {
             throw failure;
         } catch (IOException | RuntimeException error) {
-            throw new Failure("NETWORK_ERROR", "无法连接更新服务，请检查网络后重试");
+            throw new Failure("NETWORK_ERROR", NETWORK_MESSAGE);
         } finally {
-            if (connection != null) connection.disconnect();
+            NetSupport.disconnect(connection);
         }
     }
 
     DownloadResult download(AppUpdateSupport.Release release, File updatesDir,
                           AtomicBoolean cancelFlag, AtomicReference<HttpURLConnection> activeConn,
                           ProgressListener listener, Clock clock) throws IOException {
-        if (release == null || !release.hasUpdate || release.apkUrl.isEmpty()) {
-            throw new Failure("NO_UPDATE", "请先检查更新");
-        }
+        requireDownloadable(release);
         if (release.apkSize > AppUpdateSupport.MAX_APK_BYTES) {
             throw new Failure("SIZE_MISMATCH", "更新包体积异常，无法下载");
         }
@@ -204,13 +201,13 @@ final class AppUpdateClient {
             if (cancelFlag.get()) throw new Cancelled();
             int status = connection.getResponseCode();
             if (status != 200) {
-                drainQuietly(connection.getErrorStream());
+                NetSupport.drainQuietly(connection.getErrorStream());
                 throw new IOException("HTTP " + status);
             }
             long headerLength = parseContentLength(connection.getHeaderField("Content-Length"));
             if (headerLength > AppUpdateSupport.MAX_APK_BYTES
                     || (release.apkSize > 0 && headerLength > 0 && headerLength != release.apkSize)) {
-                throw new Failure("SIZE_MISMATCH", "下载文件大小异常，请重试");
+                throw new Failure("SIZE_MISMATCH", SIZE_MISMATCH_MESSAGE);
             }
             long total = release.apkSize > 0 ? release.apkSize : Math.max(0, headerLength);
             long loaded = 0;
@@ -223,7 +220,7 @@ final class AppUpdateClient {
                     if (cancelFlag.get()) throw new Cancelled();
                     if (loaded + read > AppUpdateSupport.MAX_APK_BYTES
                             || (release.apkSize > 0 && loaded + read > release.apkSize)) {
-                        throw new Failure("SIZE_MISMATCH", "下载文件大小异常，请重试");
+                        throw new Failure("SIZE_MISMATCH", SIZE_MISMATCH_MESSAGE);
                     }
                     out.write(buffer, 0, read);
                     loaded += read;
@@ -236,15 +233,12 @@ final class AppUpdateClient {
                 out.flush();
             }
             if (cancelFlag.get()) throw new Cancelled();
-
-            if (release.apkSize > 0 && part.length() != release.apkSize) {
+            long actual = part.length();
+            if (actual <= 0 || actual > AppUpdateSupport.MAX_APK_BYTES
+                    || (release.apkSize > 0 && actual != release.apkSize)) {
                 throw new Failure("SIZE_MISMATCH", "下载文件不完整，请重试");
             }
-            if (part.length() <= 0 || part.length() > AppUpdateSupport.MAX_APK_BYTES) {
-                throw new Failure("SIZE_MISMATCH", "下载文件不完整，请重试");
-            }
-            if (!release.sha256.isEmpty()
-                    && !release.sha256.equalsIgnoreCase(AppUpdateSupport.sha256Hex(part))) {
+            if (!matchesSha256(part, release.sha256)) {
                 throw new Failure("DIGEST_MISMATCH", "更新包校验失败，请重试");
             }
             if (target.exists() && !target.delete() && target.exists()) {
@@ -263,11 +257,22 @@ final class AppUpdateClient {
         } finally {
             if (connection != null) {
                 activeConn.compareAndSet(connection, null);
-                connection.disconnect();
+                NetSupport.disconnect(connection);
             }
             activeConn.set(null);
             if (part != null && part.exists()) part.delete();
         }
+    }
+
+    static void requireDownloadable(AppUpdateSupport.Release release) throws Failure {
+        if (release == null || !release.hasUpdate || release.apkUrl.isEmpty()) {
+            throw new Failure("NO_UPDATE", "请先检查更新");
+        }
+    }
+
+    static boolean matchesSha256(File file, String expectedSha256) throws IOException {
+        return expectedSha256 == null || expectedSha256.isEmpty()
+                || expectedSha256.equalsIgnoreCase(AppUpdateSupport.sha256Hex(file));
     }
 
     static boolean isVerifiedApk(File file, AppUpdateSupport.Release release) {
@@ -277,27 +282,21 @@ final class AppUpdateClient {
         }
         if (release.apkSize <= 0 && release.sha256.isEmpty()) return false;
         if (release.apkSize > 0 && file.length() != release.apkSize) return false;
-        if (!release.sha256.isEmpty()) {
-            try {
-                return release.sha256.equalsIgnoreCase(AppUpdateSupport.sha256Hex(file));
-            } catch (IOException error) {
-                return false;
-            }
+        try {
+            return matchesSha256(file, release.sha256);
+        } catch (IOException error) {
+            return false;
         }
-        return true;
     }
 
     static void pruneUpdatesDir(File dir, File keep) {
-        if (dir == null || !dir.isDirectory()) return;
-        File[] files = dir.listFiles();
+        File[] files = dir == null ? null : dir.listFiles();
         if (files == null) return;
         String keepName = keep == null ? null : keep.getName();
         for (File file : files) {
             if (!file.isFile()) continue;
             String name = file.getName();
-            if ((name.endsWith(".apk") || name.endsWith(".part")) && !name.equals(keepName)) {
-                file.delete();
-            }
+            if ((name.endsWith(".apk") || name.endsWith(".part")) && !name.equals(keepName)) file.delete();
         }
     }
 
@@ -309,27 +308,20 @@ final class AppUpdateClient {
             if (cancelFlag.get()) throw new Cancelled();
             boolean allowed = hop == 0 ? policy.allowDownload(current) : policy.allowRedirect(current);
             if (!allowed) throw new Failure("INVALID_URL", "更新地址无效，请稍后重试");
-            HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(downloadConnectTimeoutMs);
-            connection.setReadTimeout(downloadReadTimeoutMs);
-            connection.setUseCaches(false);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Accept", "application/octet-stream");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("User-Agent", "HwFee-English/update");
+            HttpURLConnection connection = NetSupport.open(current, "GET",
+                    downloadConnectTimeoutMs, downloadReadTimeoutMs, DOWNLOAD_HEADERS, false);
             activeConn.set(connection);
             if (cancelFlag.get()) {
                 activeConn.compareAndSet(connection, null);
-                connection.disconnect();
+                NetSupport.disconnect(connection);
                 throw new Cancelled();
             }
             try {
                 int status = connection.getResponseCode();
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                if (NetSupport.isFollowedRedirect(status)) {
                     String location = connection.getHeaderField("Location");
                     activeConn.compareAndSet(connection, null);
-                    connection.disconnect();
+                    NetSupport.disconnect(connection);
                     if (location == null || location.isEmpty()) throw new IOException("missing redirect");
                     current = new URL(new URL(current), location).toString();
                     continue;
@@ -337,7 +329,7 @@ final class AppUpdateClient {
                 return connection;
             } catch (IOException | RuntimeException error) {
                 activeConn.compareAndSet(connection, null);
-                connection.disconnect();
+                NetSupport.disconnect(connection);
                 throw error;
             }
         }
@@ -354,25 +346,10 @@ final class AppUpdateClient {
     }
 
     private static String readText(InputStream stream, int maxBytes) throws IOException {
-        if (stream == null) return "";
-        try (InputStream in = stream; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8 * 1024];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                if (out.size() + read > maxBytes) {
-                    throw new Failure("INVALID_RESPONSE", "更新信息格式无效，请稍后重试");
-                }
-                out.write(buffer, 0, read);
-            }
-            return out.toString(StandardCharsets.UTF_8.name());
+        try {
+            return NetSupport.readText(stream, maxBytes);
+        } catch (IoSupport.SizeLimitExceededException tooLarge) {
+            throw new Failure("INVALID_RESPONSE", INVALID_RESPONSE_MESSAGE);
         }
-    }
-
-    private static void drainQuietly(InputStream stream) {
-        if (stream == null) return;
-        try (InputStream in = stream) {
-            byte[] buffer = new byte[1024];
-            while (in.read(buffer) != -1) { /* drain so keep-alive/close stays clean */ }
-        } catch (IOException ignored) { /* best-effort close */ }
     }
 }

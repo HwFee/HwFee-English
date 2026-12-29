@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.dp
 import io.github.neoruaa.glasmio.glass.BottomNavigationContact
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.icons.GlasmioIconResolver
-import io.github.neoruaa.glasmio.icons.MaterialGlasmioIconResolver
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBarStyle
@@ -49,14 +48,6 @@ private val selectedIcons = listOf(
     phosphor("M237.94,107.21a8,8,0,0,0-3.89-5.4l-29.83-17-.12-33.62a8,8,0,0,0-2.83-6.08,111.91,111.91,0,0,0-36.72-20.67,8,8,0,0,0-6.46.59L128,41.85,97.88,25a8,8,0,0,0-6.47-.6A111.92,111.92,0,0,0,54.73,45.15a8,8,0,0,0-2.83,6.07l-.15,33.65-29.83,17a8,8,0,0,0-3.89,5.4,106.47,106.47,0,0,0,0,41.56,8,8,0,0,0,3.89,5.4l29.83,17,.12,33.63a8,8,0,0,0,2.83,6.08,111.91,111.91,0,0,0,36.72,20.67,8,8,0,0,0,6.46-.59L128,214.15,158.12,231a7.91,7.91,0,0,0,3.9,1,8.09,8.09,0,0,0,2.57-.42,112.1,112.1,0,0,0,36.68-20.73,8,8,0,0,0,2.83-6.07l.15-33.65,29.83-17a8,8,0,0,0,3.89-5.4A106.47,106.47,0,0,0,237.94,107.21ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z"))
 
 private val labels = listOf("精听", "阅读", "设置")
-// The source variable font defaults to weight 100. This small static 600-weight
-// subset is regenerated from the bundled UI font by tools/generate-tab-font.py.
-// Glasmio's bar styles labels via IosTypography.caption; keep the subset font
-// available for chrome that draws its own labels.
-@Suppress("unused")
-private val tabLabelFont = androidx.compose.ui.text.font.FontFamily(
-    androidx.compose.ui.text.font.Font(com.hwfee.english.R.font.noto_sans_sc_tabs,
-        weight = androidx.compose.ui.text.font.FontWeight.SemiBold))
 
 // Six distinct SfSymbol names route tab icons (regular + filled) through hwfeeIconResolver
 // (SfIcon consults a custom resolver before loading bundled SF glyphs).
@@ -71,6 +62,11 @@ private val selectedSymbols = listOf(
     SfSymbol.Gearshape,
 )
 
+// Non-null fallback keeps SfIcon on the custom-resolver path (never falling back to sfcompose
+// or MaterialGlasmioIconResolver, whose extended icon references are excluded from the APK).
+private val fallbackIcon = phosphor(
+    "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Z")
+
 internal val hwfeeIconResolver = GlasmioIconResolver { systemName ->
     when (systemName) {
         tabSymbols[0].systemName -> icons[0]
@@ -79,13 +75,13 @@ internal val hwfeeIconResolver = GlasmioIconResolver { systemName ->
         selectedSymbols[0].systemName -> selectedIcons[0]
         selectedSymbols[1].systemName -> selectedIcons[1]
         selectedSymbols[2].systemName -> selectedIcons[2]
-        else -> MaterialGlasmioIconResolver.resolve(systemName)
+        else -> fallbackIcon
     }
 }
 
 /** The bar, aligned bottom, 8dp above the nav inset; slides fully away when hidden. */
 @Composable
-fun GlassTabBar(collapse: Float) {
+fun GlassTabBar(collapse: () -> Float) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val navBottomDp = WindowInsets.navigationBars.getBottom(density) / density.density
     // Bar surface (58dp in Portrait) + 8dp bottom offset + real nav inset — fully off-screen.
@@ -109,8 +105,9 @@ fun GlassTabBar(collapse: Float) {
             .padding(horizontal = 12.dp)
             .padding(bottom = 8.dp)
             .graphicsLayer {
-                translationY = hideDp * density.density * collapse
-                alpha = 1f - collapse
+                val c = collapse()
+                translationY = hideDp * density.density * c
+                alpha = 1f - c
             }
     ) {
         val backdrop = LocalGlassBackdrop.current

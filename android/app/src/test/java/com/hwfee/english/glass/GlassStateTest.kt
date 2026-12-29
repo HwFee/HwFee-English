@@ -83,6 +83,23 @@ class GlassStateTest {
         assertFalse(GlassState.isDark.value)
     }
 
+    @Test fun attachDoesNotResetRestoredSelectedTabToZero() {
+        val owner = TabBarPlugin()
+        GlassState.selected.intValue = 1
+        GlassState.attach(owner)
+        assertEquals(1, GlassState.selected.intValue)
+    }
+
+    @Test fun updateFontReusesSameFontFamilyInstanceWhenSelectionUnchanged() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("hwfee-font", android.content.Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        GlassState.updateFont(context)
+        val first = GlassState.fontFamily.value
+        GlassState.updateFont(context)
+        assertSame(first, GlassState.fontFamily.value)
+    }
+
     @Test fun miniPlayerAndToastResetOnAttachAndDetach() {
         val owner = TabBarPlugin()
         GlassState.attach(owner)
@@ -118,5 +135,27 @@ class GlassStateTest {
         assertTrue(GlassState.firstPaintReady)
         GlassState.detach(owner)
         assertFalse(GlassState.firstPaintReady)
+    }
+
+    @Test fun sameFrameHiddenRoundTripResolvesSecondCallerAndBumpsSequenceForObservers() {
+        val owner = TabBarPlugin()
+        GlassState.attach(owner)
+        val seqAtAttach = GlassState.hiddenSeq.intValue
+
+        val first = Call()
+        GlassState.setHidden(true, first)
+        assertNull(first.result)
+        assertEquals(seqAtAttach + 1, GlassState.hiddenSeq.intValue)
+
+        val second = Call()
+        GlassState.setHidden(false, second)
+        assertEquals(false, first.result?.getBoolean("settled"))
+        assertEquals(seqAtAttach + 2, GlassState.hiddenSeq.intValue)
+        assertNull(second.result)
+
+        val observedPair = GlassState.hidden.value to GlassState.hiddenSeq.intValue
+        assertEquals(Pair(false, seqAtAttach + 2), observedPair)
+        GlassState.chromeSettled(observedPair.first)
+        assertEquals(true, second.result?.getBoolean("settled"))
     }
 }

@@ -8,27 +8,27 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Cookie-authenticated, bounded SSE transport. The production destination is fixed, not supplied by JS. */
 final class ShanbaySseClient {
     static final String ORIGIN = "https://sse.shanbay.com";
     static final int MAX_BYTES = 1024 * 1024;
-    static final java.util.List<String> TYPES = Arrays.asList("subj", "pred", "obj", "clause", "prep", "nonpred", "appos", "coord", "other");
-    private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "shanbay-sse-deadline"); thread.setDaemon(true); return thread;
-    });
+    static final List<String> TYPES = Arrays.asList("subj", "pred", "obj", "clause", "prep", "nonpred", "appos", "coord", "other");
+    private static final List<String> EVENT_NAMES = Arrays.asList(
+            "component", "token", "usage", "done", "quota_exceeded", "error");
+    private static final String CANCELLED_MESSAGE = "请求已取消";
+    private static final String TIMEOUT_MESSAGE = "扇贝请求超时";
     private final String origin;
     private final int connectTimeout, readTimeout, totalTimeout;
 
@@ -69,63 +69,55 @@ final class ShanbaySseClient {
             String path = "analysis".equals(task) ? "sentence_analysis" : "translate_sentence";
             connection = (HttpURLConnection) new URL(origin + "/bay-translate/sse/" + path).openConnection();
             cancellation.bind(connection);
-            connection.setRequestMethod("POST");
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(connectTimeout); connection.setReadTimeout(readTimeout);
-            connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            connection.setRequestProperty("Accept", "text/event-stream");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.setRequestProperty("Cookie", cookie);
-            connection.setRequestProperty("Origin", "https://web.shanbay.com");
-            connection.setRequestProperty("Referer", "https://web.shanbay.com/");
+            NetSupport.configure(connection, "POST", connectTimeout, readTimeout, NetSupport.headers(
+                    "Content-Type", "application/json; charset=utf-8", "Accept", "text/event-stream",
+                    "Accept-Encoding", "identity", "Cookie", cookie, "Origin", "https://web.shanbay.com",
+                    "Referer", "https://web.shanbay.com/"));
             if (csrf != null) connection.setRequestProperty("X-CSRFToken", csrf);
             JSONObject body = new JSONObject().put("request_id", UUID.randomUUID().toString()).put("text", text);
             if ("translation".equals(task)) body.put("target_lang", "zh-CN");
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(bytes.length);
-            final HttpURLConnection running = connection;
-            deadline = DEADLINES.schedule(() -> { expired.set(true); running.disconnect(); }, totalTimeout, TimeUnit.MILLISECONDS);
-            try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+            NetSupport.writeFixedBody(connection, bytes);
+            deadline = NetSupport.startDeadline(connection, expired, totalTimeout);
             int status = connection.getResponseCode();
-            if (status == 401) throw new Failure("UNAUTHORIZED", "扇贝登录已过期，请重新连接");
-            if (status == 403) throw new Failure("FORBIDDEN", "扇贝当前账号无权使用此功能");
-            if (status == 429) throw new Failure("RATE_LIMITED", "扇贝请求过于频繁，请稍后重试");
-            if (status < 200 || status >= 300) throw new Failure("HTTP_ERROR", "扇贝接口暂不可用（HTTP " + status + "）");
+            if (status < 200 || status >= 300) {
+                NetSupport.closeErrorStream(connection);
+                throw httpFailure(status);
+            }
             String contentType = connection.getContentType();
-            if (contentType == null || !contentType.toLowerCase(java.util.Locale.ROOT).startsWith("text/event-stream")) {
+            if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("text/event-stream")) {
                 throw new Failure("INVALID_RESPONSE", "扇贝返回了无效的数据格式");
             }
             try (InputStream input = connection.getInputStream()) { return parse(task, text, input, cancellation); }
-        } catch (Failure error) {
-            if (cancellation.cancelled()) throw new Failure("CANCELLED", "请求已取消");
-            if (expired.get()) throw new Failure("TIMEOUT", "扇贝请求超时");
-            throw error;
+        } catch (JSONException error) {
+            throw new Failure("INVALID_ARGUMENT", "无法生成扇贝请求");
+        } catch (IOException | RuntimeException error) {
+            throw requestError(error, cancellation, expired.get());
+        } finally {
+            NetSupport.cancelDeadline(deadline);
+            if (connection != null) cancellation.unbind(connection);
+            NetSupport.disconnect(connection);
         }
-        catch (SocketTimeoutException error) {
-            if (cancellation.cancelled()) throw new Failure("CANCELLED", "请求已取消");
-            throw new Failure("TIMEOUT", "扇贝请求超时");
-        }
-        catch (IOException error) {
-            if (cancellation.cancelled()) throw new Failure("CANCELLED", "请求已取消");
-            if (expired.get()) throw new Failure("TIMEOUT", "扇贝请求超时");
-            throw new Failure("NETWORK_ERROR", "无法连接扇贝，请检查网络");
-        } catch (JSONException error) { throw new Failure("INVALID_ARGUMENT", "无法生成扇贝请求"); }
-        catch (RuntimeException error) {
-            if (cancellation.cancelled()) throw new Failure("CANCELLED", "请求已取消");
-            if (expired.get()) throw new Failure("TIMEOUT", "扇贝请求超时");
-            throw new Failure("NETWORK_ERROR", "无法连接扇贝，请检查网络");
-        }
-        finally {
-            if (deadline != null) deadline.cancel(false);
-            if (connection != null) { cancellation.unbind(connection); connection.disconnect(); }
-        }
+    }
+
+    private static Failure requestError(Throwable error, SentenceCancellation cancellation, boolean expired) {
+        if (cancellation.cancelled()) return new Failure("CANCELLED", CANCELLED_MESSAGE);
+        if (expired || error instanceof SocketTimeoutException) return new Failure("TIMEOUT", TIMEOUT_MESSAGE);
+        if (error instanceof Failure) return (Failure) error;
+        return new Failure("NETWORK_ERROR", "无法连接扇贝，请检查网络");
+    }
+
+    private static Failure httpFailure(int status) {
+        if (status == 401) return new Failure("UNAUTHORIZED", "扇贝登录已过期，请重新连接");
+        if (status == 403) return new Failure("FORBIDDEN", "扇贝当前账号无权使用此功能");
+        if (status == 429) return new Failure("RATE_LIMITED", "扇贝请求过于频繁，请稍后重试");
+        return new Failure("HTTP_ERROR", "扇贝接口暂不可用（HTTP " + status + "）");
     }
 
     static Result parse(String task, String text, InputStream input, SentenceCancellation cancellation) throws IOException {
         Accumulator state = new Accumulator(task, text);
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(new LimitedStream(input),
-                StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)))) {
+                StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)))) {
             String event = "", line;
             StringBuilder data = new StringBuilder();
             boolean first = true;
@@ -156,87 +148,95 @@ final class ShanbaySseClient {
         Integer remaining;
         // Source offset already covered by emitted segments; segments hold source slices.
         int cursor;
-        boolean done;
         Accumulator(String task, String text) { this.task = task; this.text = text; }
 
         boolean accept(String event, String data) throws Failure {
-            if (!Arrays.asList("component", "token", "usage", "done", "quota_exceeded", "error").contains(event)) return false;
+            if (!EVENT_NAMES.contains(event)) return false;
             try {
                 JSONObject value = new JSONObject(data);
                 switch (event) {
-                    case "component":
-                        if (!task.equals("analysis")) break;
-                        Object rawText = value.opt("text"), rawLabel = value.opt("label"), rawType = value.opt("type");
-                        if (!(rawText instanceof String) || ((String) rawText).trim().isEmpty() || segments.length() >= 1024) throw invalid();
-                        String part = (String) rawText;
-                        String type = rawType instanceof String && TYPES.contains(rawType) ? (String) rawType : "other";
-                        String label = rawLabel instanceof String && !((String) rawLabel).trim().isEmpty()
-                                && ((String) rawLabel).length() <= 80 ? ((String) rawLabel).trim() : SourceAlign.labelFor(type);
-                        // Shanbay normalizes whitespace (double spaces, tabs, NBSP) and drops trailing
-                        // spaces, so the span is rebuilt from the source instead of the echo.
-                        int end = SourceAlign.matchAt(text, cursor, part);
-                        int start = cursor;
-                        if (end < 0) {
-                            start = SourceAlign.startOf(text, cursor, part);
-                            end = start < 0 ? -1 : SourceAlign.matchAt(text, start, part);
-                        }
-                        if (end <= cursor) break;
-                        if (start > cursor && SourceAlign.hasWord(text.substring(cursor, start))) {
-                            if (cursor != 0 || !SourceAlign.isPublicationCredit(text.substring(0, start))) throw incompleteAnalysis();
-                            segments.put(SourceAlign.publicationCredit(text.substring(0, start)));
-                            cursor = start;
-                        }
-                        if (SourceAlign.hasWord(part) && !SourceAlign.meaningfulLabel(label)) throw incompleteAnalysis();
-                        segments.put(new JSONObject().put("type", type).put("text", text.substring(cursor, end)).put("label", label));
-                        cursor = end;
-                        break;
-                    case "token":
-                        if (task.equals("translation")) {
-                            Object token = value.opt("t");
-                            if (!(token instanceof String) || tokens.length() + ((String) token).length() > 128000) throw invalid();
-                            tokens.append(token);
-                        }
-                        break;
-                    case "usage":
-                        Object percent = value.opt("remaining_percent");
-                        if (!(percent instanceof Number) || ((Number) percent).doubleValue() != ((Number) percent).intValue()
-                                || ((Number) percent).intValue() < 0 || ((Number) percent).intValue() > 100) throw invalid();
-                        remaining = ((Number) percent).intValue(); break;
+                    case "component": acceptComponent(value); return false;
+                    case "token": acceptToken(value); break;
+                    case "usage": remaining = percent(value); break;
                     case "quota_exceeded":
                         String reset = value.optString("reset_at", "");
                         throw new Failure("QUOTA_EXCEEDED", "扇贝今日额度已用完", reset.length() <= 100 ? reset : "");
                     case "error":
-                        String code = value.optString("code", "").toLowerCase(java.util.Locale.ROOT);
-                        if (code.equals("401") || code.equals("unauthorized")) throw new Failure("UNAUTHORIZED", "扇贝登录已过期，请重新连接");
-                        if (code.equals("403") || code.equals("vip_required") || code.equals("forbidden")) throw new Failure("FORBIDDEN", "扇贝当前账号无权使用此功能");
+                        String code = value.optString("code", "").toLowerCase(Locale.ROOT);
+                        if (code.equals("401") || code.equals("unauthorized")) throw httpFailure(401);
+                        if (code.equals("403") || code.equals("vip_required") || code.equals("forbidden")) throw httpFailure(403);
                         throw new Failure("SERVICE_ERROR", "扇贝句子服务暂不可用，请稍后重试");
-                    case "done":
-                        if (task.equals("analysis")) {
-                            if (!value.optString("status", "ok").equals("ok") || segments.length() == 0) throw invalid();
-                            // Cover anything the provider left out, so the card always reproduces the sentence.
-                            if (cursor < text.length()) {
-                                String tail = text.substring(cursor);
-                                if (SourceAlign.hasWord(tail)) {
-                                    throw incompleteAnalysis();
-                                } else {
-                                    JSONObject last = segments.getJSONObject(segments.length() - 1);
-                                    last.put("text", last.getString("text") + tail);
-                                }
-                                cursor = text.length();
-                            }
-                        } else {
-                            if (value.has("t")) {
-                                Object complete = value.opt("t");
-                                if (!(complete instanceof String) || ((String) complete).length() > 128000) throw invalid();
-                                tokens.setLength(0); tokens.append(complete);
-                            }
-                            if (tokens.toString().trim().isEmpty()) throw invalid();
-                        }
-                        done = true; return true;
-                    default: break;
+                    case "done": return finish(value);
+                    default: return false;
                 }
                 return false;
             } catch (JSONException error) { throw invalid(); }
+        }
+
+        private void acceptComponent(JSONObject value) throws Failure, JSONException {
+            if (!task.equals("analysis")) return;
+            Object rawText = value.opt("text"), rawLabel = value.opt("label"), rawType = value.opt("type");
+            if (!(rawText instanceof String) || ((String) rawText).trim().isEmpty() || segments.length() >= 1024) throw invalid();
+            String part = (String) rawText;
+            String type = rawType instanceof String && TYPES.contains(rawType) ? (String) rawType : "other";
+            String label = rawLabel instanceof String && !((String) rawLabel).trim().isEmpty()
+                    && ((String) rawLabel).length() <= 80 ? ((String) rawLabel).trim() : SourceAlign.labelFor(type);
+            // Shanbay normalizes whitespace (double spaces, tabs, NBSP) and drops trailing
+            // spaces, so the span is rebuilt from the source instead of the echo.
+            int end = SourceAlign.matchAt(text, cursor, part);
+            int start = cursor;
+            if (end < 0) {
+                start = SourceAlign.startOf(text, cursor, part);
+                end = start < 0 ? -1 : SourceAlign.matchAt(text, start, part);
+            }
+            if (end <= cursor) return;
+            if (start > cursor && SourceAlign.hasWord(text.substring(cursor, start))) {
+                if (cursor != 0 || !SourceAlign.isPublicationCredit(text.substring(0, start))) throw incompleteAnalysis();
+                segments.put(SourceAlign.publicationCredit(text.substring(0, start)));
+                cursor = start;
+            }
+            if (SourceAlign.hasWord(part) && !SourceAlign.meaningfulLabel(label)) throw incompleteAnalysis();
+            segments.put(new JSONObject().put("type", type).put("text", text.substring(cursor, end)).put("label", label));
+            cursor = end;
+        }
+
+        private void acceptToken(JSONObject value) throws Failure {
+            if (!task.equals("translation")) return;
+            Object token = value.opt("t");
+            if (!(token instanceof String) || tokens.length() + ((String) token).length() > 128000) throw invalid();
+            tokens.append(token);
+        }
+
+        private static int percent(JSONObject value) throws Failure {
+            Object raw = value.opt("remaining_percent");
+            if (!(raw instanceof Number)) throw invalid();
+            Number number = (Number) raw;
+            int pct = number.intValue();
+            if (number.doubleValue() != pct || pct < 0 || pct > 100) throw invalid();
+            return pct;
+        }
+
+        private boolean finish(JSONObject value) throws Failure, JSONException {
+            if (task.equals("analysis")) {
+                if (!value.optString("status", "ok").equals("ok") || segments.length() == 0) throw invalid();
+                // Cover anything the provider left out, so the card always reproduces the sentence.
+                if (cursor < text.length()) {
+                    String tail = text.substring(cursor);
+                    if (SourceAlign.hasWord(tail)) throw incompleteAnalysis();
+                    JSONObject last = segments.getJSONObject(segments.length() - 1);
+                    last.put("text", last.getString("text") + tail);
+                    cursor = text.length();
+                }
+            } else {
+                if (value.has("t")) {
+                    Object complete = value.opt("t");
+                    if (!(complete instanceof String) || ((String) complete).length() > 128000) throw invalid();
+                    tokens.setLength(0);
+                    tokens.append(complete);
+                }
+                if (tokens.toString().trim().isEmpty()) throw invalid();
+            }
+            return true;
         }
 
         Result result() throws Failure {
@@ -246,8 +246,8 @@ final class ShanbaySseClient {
                 return new Result(analysis, task.equals("translation") ? tokens.toString().trim() : null, remaining);
             } catch (JSONException error) { throw invalid(); }
         }
-        private Failure invalid() { return new Failure("INVALID_RESPONSE", "扇贝返回的句子结果不完整或格式无效"); }
-        private Failure incompleteAnalysis() { return new Failure("INCOMPLETE_ANALYSIS", "扇贝未完成整句分析"); }
+        private static Failure invalid() { return new Failure("INVALID_RESPONSE", "扇贝返回的句子结果不完整或格式无效"); }
+        private static Failure incompleteAnalysis() { return new Failure("INCOMPLETE_ANALYSIS", "扇贝未完成整句分析"); }
     }
 
     private static final class LimitedStream extends FilterInputStream {

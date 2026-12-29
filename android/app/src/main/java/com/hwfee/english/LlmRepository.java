@@ -3,8 +3,6 @@ package com.hwfee.english;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,7 +18,6 @@ final class LlmRepository {
     static final int BATCH_SIZE = 8;
     static final java.util.regex.Pattern WHITESPACE = java.util.regex.Pattern.compile(
             "[\\s\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+");
-    private static final char[] HEX = "0123456789abcdef".toCharArray();
     private final LlmCache cache;
     private final LlmClient client;
     private final ConcurrentHashMap<String, Work> pending = new ConcurrentHashMap<>();
@@ -33,31 +30,50 @@ final class LlmRepository {
     }
 
     static String sentence(String text) {
-        String normalized = text == null ? "" : WHITESPACE.matcher(text).replaceAll(" ").trim();
+        String normalized = text == null ? "" : normalizeWhitespace(text);
         if (normalized.isEmpty()) throw new IllegalArgumentException("没有要处理的句子");
         if (normalized.length() > MAX_SENTENCE_LENGTH) throw new IllegalArgumentException("句子过长，请缩小选择范围");
         return normalized;
     }
 
+    static boolean isWhitespace(char c) {
+        return c == ' ' || (c >= '\t' && c <= '\r') || c == '\u00a0' || c == '\u1680'
+                || (c >= '\u2000' && c <= '\u200a') || c == '\u2028' || c == '\u2029'
+                || c == '\u202f' || c == '\u205f' || c == '\u3000' || c == '\ufeff';
+    }
+
+    private static String normalizeWhitespace(String text) {
+        boolean clean = text.isEmpty() || (text.charAt(0) > ' ' && text.charAt(text.length() - 1) > ' ');
+        if (clean) {
+            char prev = 0;
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == ' ' ? prev == ' ' : isWhitespace(c)) {
+                    clean = false;
+                    break;
+                }
+                prev = c;
+            }
+        }
+        return clean ? text : WHITESPACE.matcher(text).replaceAll(" ").trim();
+    }
+
     static String cacheId(String task, LlmClient.Config config, String text) {
-        String identity = new org.json.JSONArray().put(task.equals("analysis") ? "v3" : "v1").put(task).put(config.baseUrl)
-                .put(config.model).put(sentence(text)).toString();
-        return hash(identity);
+        return cacheIdFromPrefix(cachePrefix(task, config), sentence(text));
+    }
+
+    static String cachePrefix(String task, LlmClient.Config config) {
+        String json = new org.json.JSONArray().put(task.equals("analysis") ? "v3" : "v1").put(task)
+                .put(config.baseUrl).put(config.model).toString();
+        return json.substring(0, json.length() - 1) + ",";
+    }
+
+    private static String cacheIdFromPrefix(String prefix, String normalizedSentence) {
+        return hash(prefix + JSONObject.quote(normalizedSentence) + "]");
     }
 
     static String hash(String identity) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8));
-            char[] hex = new char[digest.length * 2];
-            for (int i = 0; i < digest.length; i++) {
-                int value = digest[i] & 255;
-                hex[i * 2] = HEX[value >>> 4];
-                hex[i * 2 + 1] = HEX[value & 15];
-            }
-            return new String(hex);
-        } catch (java.security.NoSuchAlgorithmException error) {
-            throw new IllegalStateException(error);
-        }
+        return IoSupport.sha256Hex(identity);
     }
 
     Result cached(String task, LlmClient.Config config, String text) {
@@ -114,14 +130,18 @@ final class LlmRepository {
     JSONObject pretranslate(String key, LlmClient.Config config, List<String> sources, Enabled enabled)
             throws LlmClient.TranslationException, JSONException {
         Map<String, String> unique = new LinkedHashMap<>();
+        String prefix = cachePrefix("translation", config);
         for (String source : sources) {
             String text = sentence(source);
-            unique.put(cacheId("translation", config, text), text);
+            unique.put(cacheIdFromPrefix(prefix, text), text);
         }
         int completed = 0, cached = 0, translated = 0;
         List<Map.Entry<String, String>> entries = new ArrayList<>();
+        long startedAt = System.currentTimeMillis();
+        Map<String, LlmCache.Entry> initial = cache.getEntriesMany(unique.keySet(), startedAt);
         for (Map.Entry<String, String> entry : unique.entrySet()) {
-            if (cache.get(entry.getKey(), System.currentTimeMillis()) != null) { cached++; completed++; }
+            LlmCache.Entry hit = initial.get(entry.getKey());
+            if (hit != null && hit.valid) { cached++; completed++; }
             else entries.add(entry);
         }
         for (int offset = 0; offset < entries.size() && enabled.getAsBoolean(); offset += BATCH_SIZE) {
@@ -166,7 +186,21 @@ final class LlmRepository {
             }
         }
         long expiresAt = Long.MAX_VALUE;
-        for (String id : unique.keySet()) expiresAt = Math.min(expiresAt, cache.expiresAt(id));
+        if (!unique.isEmpty()) {
+            if (entries.isEmpty()) {
+                // Fully cached on the first lookup: reuse the single-query metadata, zero extra SQL.
+                for (String id : unique.keySet()) {
+                    LlmCache.Entry row = initial.get(id);
+                    expiresAt = Math.min(expiresAt, row == null ? 0L : row.expiresAt);
+                }
+            } else {
+                Map<String, Long> expiries = cache.expiresAtMany(unique.keySet());
+                for (String id : unique.keySet()) {
+                    Long expiry = expiries.get(id);
+                    expiresAt = Math.min(expiresAt, expiry == null ? 0L : expiry);
+                }
+            }
+        }
         return new JSONObject().put("total", unique.size()).put("completed", completed)
                 .put("cached", cached).put("translated", translated).put("stopped", completed < unique.size())
                 .put("expiresAt", unique.isEmpty() ? 0 : expiresAt);

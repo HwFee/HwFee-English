@@ -4,15 +4,22 @@ import { icon } from '../icons/icons.mjs';
 import { feedback } from './feedback.mjs';
 
 const RESERVE_TOP = 60;    // fixed reader controls
+let shellAppCache = null;
 
 // The shell publishes the native bar's footprint on the top document; fall back
 // to the web island's height when it isn't there.
 function reserveBottom() {
   try {
     const shell = window.top.document;
-    const immersive = shell.getElementById('app')?.classList.contains('is-immersive');
-    const value = parseFloat(getComputedStyle(shell.documentElement)
-      .getPropertyValue(immersive ? '--hwfee-nav-inset' : '--island-reserve'));
+    let app = shellAppCache;
+    if (!app || !app.isConnected || app.ownerDocument !== shell) {
+      app = shell.getElementById('app');
+      shellAppCache = app;
+    }
+    const immersive = app?.classList.contains('is-immersive');
+    const prop = immersive ? '--hwfee-nav-inset' : '--island-reserve';
+    const inline = shell.documentElement.style?.getPropertyValue(prop) || '';
+    const value = parseFloat(inline || getComputedStyle(shell.documentElement).getPropertyValue(prop));
     if (immersive && !Number.isFinite(value)) return 0;
     return Number.isFinite(value) ? value : 84;
   } catch { return 84; }
@@ -154,24 +161,30 @@ export function openPopover({ anchor, kind = 'sentence', label = '', tabs = null
   function place() {
     if (!current || current.el !== el) return;
     if (!anchor.isConnected) { closePopover(); return; }
+    // Batch all external/ancestor reads before mutating popover inline styles.
+    const scrollX = window.scrollX, scrollY = window.scrollY;
     const rects = anchor.getClientRects();
     if (!rects.length) { closePopover(); return; }
     const bounds = anchor.getBoundingClientRect();
     const first = rects[0];
+    const visibleViewport = window.visualViewport;
+    const vpWidth = visibleViewport?.width || window.innerWidth;
+    const vpHeight = visibleViewport?.height || window.innerHeight;
+    const layoutHeight = window.innerHeight;
+    const vpLeft = visibleViewport?.offsetLeft || 0;
+    const vpTop = visibleViewport?.offsetTop || 0;
+    const bottomReserve = reserveBottom();
+    const maxWidthPx = Math.max(0, vpWidth - 2 * MARGIN);
 
     // Measure natural size first; a previous maxHeight would under-report it.
-    const visibleViewport = window.visualViewport;
-    el.style.maxWidth = Math.max(0, (visibleViewport?.width || window.innerWidth) - 2 * MARGIN) + 'px';
-    el.style.maxHeight = '';
-    el.style.visibility = 'hidden';
+    el.style.cssText = 'max-width:' + maxWidthPx + 'px;visibility:hidden;';
     const size = { width: el.offsetWidth, height: el.offsetHeight };
     const options = {
       anchor: { top: bounds.top, bottom: bounds.bottom, left: first.left, right: bounds.right },
       popover: size,
-      viewport: { width: visibleViewport?.width || window.innerWidth, height: visibleViewport?.height || window.innerHeight,
-        left: visibleViewport?.offsetLeft || 0, top: visibleViewport?.offsetTop || 0, layoutHeight: window.innerHeight },
+      viewport: { width: vpWidth, height: vpHeight, left: vpLeft, top: vpTop, layoutHeight },
       reserveTop: RESERVE_TOP,
-      reserveBottom: reserveBottom(),
+      reserveBottom: bottomReserve,
       margin: MARGIN,
       gap: GAP,
       preferredSide: placementSide,
@@ -203,11 +216,15 @@ export function openPopover({ anchor, kind = 'sentence', label = '', tabs = null
     el.classList.toggle('is-above', result.side === 'above');
     // Cap the card, not the scroll: the header (segmented tabs / kicker) must stay pinned while
     // only .popover-body scrolls. The body's overflow is set in gestures.css.
-    el.style.maxHeight = result.maxHeight === null ? '' : Math.round(result.maxHeight) + 'px';
-
     // Document coordinates: the popover scrolls along with its anchor.
-    el.style.left = Math.round(result.left + window.scrollX) + 'px';
-    el.style.top = Math.round(result.top + window.scrollY) + 'px';
+    const maxWidth = maxWidthPx + 'px';
+    const maxHeight = result.maxHeight === null ? '' : Math.round(result.maxHeight) + 'px';
+    const left = Math.round(result.left + scrollX) + 'px';
+    const top = Math.round(result.top + scrollY) + 'px';
+    if (el.style.maxWidth !== maxWidth) el.style.maxWidth = maxWidth;
+    if (el.style.maxHeight !== maxHeight) el.style.maxHeight = maxHeight;
+    if (el.style.left !== left) el.style.left = left;
+    if (el.style.top !== top) el.style.top = top;
     el.style.visibility = '';
   }
 
@@ -244,11 +261,11 @@ export function openPopover({ anchor, kind = 'sentence', label = '', tabs = null
 
   current = { el, anchor, observer, onPointerDown, onClick, parentDocument, onParentPointerDown, onResize,
     onScroll, onVisibility, viewport, onClose };
-  document.addEventListener('pointerdown', onPointerDown, true);
-  document.addEventListener('click', onClick, true);
-  parentDocument?.addEventListener('pointerdown', onParentPointerDown, true);
-  parentDocument?.addEventListener('click', onParentPointerDown, true);
-  window.addEventListener('resize', onResize);
+  document.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
+  document.addEventListener('click', onClick, { capture: true, passive: true });
+  parentDocument?.addEventListener('pointerdown', onParentPointerDown, { capture: true, passive: true });
+  parentDocument?.addEventListener('click', onParentPointerDown, { capture: true, passive: true });
+  window.addEventListener('resize', onResize, { passive: true });
   window.addEventListener('scroll', onScroll, { capture: true, passive: true });
   document.addEventListener('visibilitychange', onVisibility);
   viewport?.addEventListener('resize', onResize, { passive: true });
@@ -262,7 +279,7 @@ export function openPopover({ anchor, kind = 'sentence', label = '', tabs = null
     body,
     setBody(node) {
       if (current?.el !== el) return;
-      body.replaceChildren(node);
+      if (node.parentNode !== body || body.childNodes.length !== 1) body.replaceChildren(node);
       place();
     },
     close() { if (current?.el === el) closePopover(); },

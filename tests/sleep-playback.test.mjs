@@ -11,9 +11,18 @@ const progress = await load('../web/listen/lesson-progress.js');
 const sleep = await load('../web/listen/sleep-playback.js');
 const chrome = await load('../web/listen/player-v3.js');
 const flush = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
-const method = server.slice(server.indexOf('static String injectNativeAudioHooks'), server.indexOf('static String injectActivityFixes'));
-const literal = method.slice(method.indexOf('String hooks ='), method.indexOf('return html.replace'));
-const hooks = [...literal.matchAll(/"(?:\\.|[^"\\])*"/g)].map(match => JSON.parse(match[0])).join('');
+const readJavaStrings = expr => [...expr.matchAll(/"(?:\\.|[^"\\])*"/g)].map(m => JSON.parse(m[0])).join('');
+const fieldBody = name => {
+  const m = new RegExp(`private static final String(?:\\[\\])? ${name} =([\\s\\S]*?);\\s*(?=private static|\\/\\*\\*|static )`).exec(server);
+  assert.ok(m, `missing LessonServer field ${name}`);
+  return m[1];
+};
+const parseArray = (body, syms) => [...body.matchAll(/"(?:\\.|[^"\\])*"|[A-Z_]+(?:\s*\+\s*[A-Z_]+)*/g)]
+  .map(m => m[0].startsWith('"') ? JSON.parse(m[0]) : m[0].split(/\s*\+\s*/).map(k => syms[k] ?? k).join(''));
+const nativeSyms = { NATIVE_HOOKS: readJavaStrings(fieldBody('NATIVE_HOOKS')), NATIVE_HOOK_MARKER: readJavaStrings(fieldBody('NATIVE_HOOK_MARKER')) };
+const nativeTargets = parseArray(fieldBody('NATIVE_AUDIO_TARGETS'), nativeSyms);
+const nativeReplacements = parseArray(fieldBody('NATIVE_AUDIO_REPLACEMENTS'), nativeSyms);
+assert.ok(nativeTargets.length > 1 && nativeTargets.length === nativeReplacements.length);
 
 async function fixture({ step = 1, loop = false, pendingSleep = false, failSleep = false } = {}) {
   const data = { id: 'sleep-test', title: 'Sleep test', podcast: '', audio: 'audio/course.mp4', duration: 60,
@@ -56,11 +65,7 @@ async function fixture({ step = 1, loop = false, pendingSleep = false, failSleep
   w.hwfeeToast = () => {};
   w.eval(native); w.eval(progress); w.eval(sleep);
   let code = [...w.document.querySelectorAll('script')].find(node => !node.type && node.textContent.includes('function tick()')).textContent;
-  const marker = 'renderTop();renderSteps();renderStage();renderTicks();renderSide();renderCtl();renderTime();';
-  code = code.replace(marker, hooks + marker);
-  for (const replacement of method.matchAll(/\.replace\(("(?:\\.|[^"\\])*"),\s*("(?:\\.|[^"\\])*")\)/g)) {
-    code = code.replaceAll(JSON.parse(replacement[1]), JSON.parse(replacement[2]));
-  }
+  code = nativeTargets.reduce((out, t, i) => out.replaceAll(t, nativeReplacements[i]), code);
   code = code.replace(/\}\)\(\);\s*$/, 'window.testPlayer={state:st,play:playSentence,setStep:setStep,tick:tick,next:next};})();');
   w.eval(code); w.eval(chrome); await flush();
   const player = w.testPlayer;

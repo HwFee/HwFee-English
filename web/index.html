@@ -8,7 +8,6 @@
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <title>HwFee English</title>
 <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-<link rel="preload" href="./fonts/NotoSansSC.woff2" as="font" type="font/woff2" crossorigin>
 <script>
 (function () {
   var root = document.documentElement;
@@ -22,6 +21,26 @@
   } catch (e) {
     root.dataset.bootTab = 'listen';
   }
+  try {
+    var raw = localStorage.getItem('hwfee:font');
+    if (!raw) return;
+    var f = JSON.parse(raw);
+    if (!f || !f.id || f.id === 'system') return;
+    if (f.kind === 'file' && f.url) {
+      var esc = String(f.localName || '').replace(/['"\\]/g, '');
+      var u = String(f.url).replace(/['"\\)]/g, '');
+      var style = document.createElement('style');
+      style.id = 'hwfee-custom-font';
+      style.textContent = "@font-face{font-family:'HwFeeSystemFont';src:" + (esc ? "local('" + esc + "')," : "") + "url('" + u + "');font-display:block;}";
+      document.head.appendChild(style);
+      var stack = "'HwFeeSystemFont'," + (esc ? '"' + esc + '",' : "") + "system-ui,-apple-system,sans-serif";
+      root.style.setProperty('--hwfee-font-ui', stack);
+      root.style.setProperty('--hwfee-font-serif', stack);
+    } else if (f.cssFamily) {
+      root.style.setProperty('--hwfee-font-ui', f.cssFamily + ',system-ui,-apple-system,sans-serif');
+      root.style.setProperty('--hwfee-font-serif', f.id === 'serif' ? 'serif' : (f.cssFamily + ',Georgia,serif'));
+    }
+  } catch (e) {}
 })();
 </script>
 <link rel="stylesheet" href="./shell.css">
@@ -39,7 +58,7 @@
     </section>
 
     <section class="pane" data-pane="read">
-      <iframe id="readFrame" class="frame" src="./read/index.html" title="阅读"></iframe>
+      <iframe id="readFrame" class="frame" data-src="./read/index.html" title="阅读"></iframe>
     </section>
 
     <section class="pane pane-settings" data-pane="settings">
@@ -153,6 +172,22 @@
             <button class="appearance-seg-btn" type="button" role="radio" data-mode="system" aria-checked="true" disabled>跟随系统</button>
             <button class="appearance-seg-btn" type="button" role="radio" data-mode="light" aria-checked="false" tabindex="-1" disabled>浅色</button>
             <button class="appearance-seg-btn" type="button" role="radio" data-mode="dark" aria-checked="false" tabindex="-1" disabled>深色</button>
+          </div>
+        </section>
+
+        <section class="card font-card" aria-label="应用字体">
+          <div class="appearance-head">
+            <span class="appearance-title" id="fontLabel">应用字体</span>
+            <p class="appearance-meta" id="fontState">跟随系统</p>
+          </div>
+          <p class="font-preview" id="fontPreview">The quick brown fox · 每日精听与精读</p>
+          <div class="model-box font-box">
+            <div class="model-head" id="fontHead" role="button" tabindex="0"
+                 aria-expanded="false" aria-controls="fontList">
+              <span class="m-current" id="fontCurrent">跟随系统</span>
+              <svg class="m-chev" data-icon="caret-right" width="14" height="14"></svg>
+            </div>
+            <div class="model-list font-list" id="fontList" role="listbox" aria-label="应用字体" hidden></div>
           </div>
         </section>
 

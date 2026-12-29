@@ -37,11 +37,11 @@ public class AudioPlugin extends Plugin {
     @PluginMethod
     public void nativeControl(PluginCall call) {
         String action = call.getString("action", "state");
-        if (!nativeEngine.accepts(call.getString("sourceId"))) { call.reject("课程已切换"); return; }
+        if (!ensureCurrentSource(call)) return;
         if ("play".equals(action)) {
             long request = nativeEngine.reserveTransport();
             getActivity().runOnUiThread(() -> {
-                if (!nativeEngine.accepts(call.getString("sourceId"))) { call.reject("课程已切换"); return; }
+                if (!ensureCurrentSource(call)) return;
                 try {
                     maybeAskForNotifications();
                     Intent intent = new Intent(getContext(), PlaybackService.class).setAction(PlaybackService.ACTION_NATIVE_PLAY)
@@ -59,7 +59,7 @@ public class AudioPlugin extends Plugin {
         // Reserve pause immediately, before a delayed service-start callback can resume playback.
         long pauseRequest = "pause".equals(action) ? nativeEngine.reserveTransport() : 0;
         nativeEngine.execute(() -> {
-            if (!nativeEngine.accepts(call.getString("sourceId"))) { call.reject("课程已切换"); return; }
+            if (!ensureCurrentSource(call)) return;
             try {
                 switch (action) {
                     case "pause": nativeEngine.pauseRequest(pauseRequest); break;
@@ -91,14 +91,7 @@ public class AudioPlugin extends Plugin {
     public void start(PluginCall call) {
         JSObject data = call.getData();
         maybeAskForNotifications();
-        Intent intent = new Intent(getContext(), PlaybackService.class)
-                .setAction(PlaybackService.ACTION_START)
-                .putExtra("playing", true)
-                .putExtra("title", data.optString("title", "精听"))
-                .putExtra("artist", data.optString("artist", ""))
-                .putExtra("artwork", data.optString("artwork", ""))
-                .putExtra("lesson", data.optString("lesson", ""))
-                .putExtra("duration", secondsToMillis(data.optDouble("duration", 0)));
+        Intent intent = metadataIntent(PlaybackService.ACTION_START, data, "精听").putExtra("playing", true);
         try {
             ContextCompat.startForegroundService(getContext(), intent);
             call.resolve();
@@ -115,15 +108,9 @@ public class AudioPlugin extends Plugin {
             call.resolve(); // Loading an idle lesson must not create a playback service.
             return;
         }
-        Intent intent = new Intent(getContext(), PlaybackService.class)
-                .setAction(PlaybackService.ACTION_STATE)
+        Intent intent = metadataIntent(PlaybackService.ACTION_STATE, data, "")
                 .putExtra("playing", playing)
                 .putExtra("position", secondsToMillis(data.optDouble("position", 0)))
-                .putExtra("duration", secondsToMillis(data.optDouble("duration", 0)))
-                .putExtra("title", data.optString("title", ""))
-                .putExtra("artist", data.optString("artist", ""));
-        intent.putExtra("artwork", data.optString("artwork", ""))
-                .putExtra("lesson", data.optString("lesson", ""))
                 .putExtra("rate", (float) data.optDouble("rate", 1));
         try {
             if (playing && !PlaybackService.hasSession()) {
@@ -158,9 +145,7 @@ public class AudioPlugin extends Plugin {
             if (seconds > 0) {
                 call.reject("睡眠定时需要先开始播放");
             } else {
-                JSObject out = new JSObject();
-                out.put("seconds", 0);
-                call.resolve(out);
+                call.resolve(new JSObject().put("seconds", 0));
             }
             return;
         }
@@ -173,9 +158,23 @@ public class AudioPlugin extends Plugin {
             call.reject("睡眠定时需要先开始播放");
             return;
         }
-        JSObject out = new JSObject();
-        out.put("seconds", seconds);
-        call.resolve(out);
+        call.resolve(new JSObject().put("seconds", seconds));
+    }
+
+    private boolean ensureCurrentSource(PluginCall call) {
+        if (nativeEngine.accepts(call.getString("sourceId"))) return true;
+        call.reject("课程已切换");
+        return false;
+    }
+
+    private Intent metadataIntent(String action, JSObject data, String defaultTitle) {
+        return new Intent(getContext(), PlaybackService.class)
+                .setAction(action)
+                .putExtra("title", data.optString("title", defaultTitle))
+                .putExtra("artist", data.optString("artist", ""))
+                .putExtra("artwork", data.optString("artwork", ""))
+                .putExtra("lesson", data.optString("lesson", ""))
+                .putExtra("duration", secondsToMillis(data.optDouble("duration", 0)));
     }
 
     private long secondsToMillis(double seconds) {

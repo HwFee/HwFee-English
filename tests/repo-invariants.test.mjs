@@ -158,3 +158,9 @@ test('only the cherina-pod pointer skill stays under .agents/skills', () => {
     'skills-lock.json tracks the pruned Apple HIG skill pack and must not be recreated',
   );
 });
+
+test('no font binaries are bundled under web/ or android/app/src/main/res/font/', () => {
+  const fontExts = ['.woff', '.woff2', '.ttf', '.otf'];
+  assert.deepEqual(walkFiles(path.join(root, 'web'), fontExts), []);
+  assert.deepEqual(walkFiles(path.join(root, 'android/app/src/main/res/font'), fontExts), []);
+});

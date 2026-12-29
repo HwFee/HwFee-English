@@ -1,7 +1,15 @@
 // The saved list is the display cache. Only import and explicit playback inspect course files.
 (() => {
   const key = 'cherina-pod:saved';
-  const read = () => { try { const rows = JSON.parse(localStorage.getItem(key) || '[]'); return Array.isArray(rows) ? rows : []; } catch { return []; } };
+  let cachedRaw = null, cachedRows = null;
+  const read = () => {
+    const raw = localStorage.getItem(key);
+    if (raw === cachedRaw && cachedRows) return cachedRows.slice();
+    let rows = [];
+    try { const parsed = JSON.parse(raw || '[]'); if (Array.isArray(parsed)) rows = parsed; } catch {}
+    cachedRaw = raw; cachedRows = rows;
+    return rows.slice();
+  };
   const text = value => String(value || '').normalize('NFKC').replace(/\s+/gu, ' ').trim();
   const identity = item => JSON.stringify([item.k, item.dir, item.s, item.a, item.b]);
   const merge = (item, next) => ({ ...item, ...next, due: item.due, iv: item.iv, reps: item.reps, at: item.at });
@@ -11,7 +19,8 @@
       const before = unique.get(row.k);
       if (!before || (row.at || 0) > (before.at || 0)) unique.set(row.k, row);
     }
-    localStorage.setItem(key, JSON.stringify([...unique.values()]));
+    const json = JSON.stringify([...unique.values()]);
+    if (json !== localStorage.getItem(key)) localStorage.setItem(key, json);
   }
   function replace(item, next) {
     const fingerprint = identity(item);

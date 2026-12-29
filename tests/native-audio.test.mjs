@@ -39,6 +39,34 @@ function fixture() {
   return { dom, w, audio, commands, preparations, publish, get ticks() { return tickCalls; } };
 }
 
+test('native sleep mode clears native range bounds, so syncRange re-sends even unchanged JS range after sleep', async () => {
+  const f = fixture();
+  try {
+    f.w.__hwfeeNativeRange = () => ({ start: 30, end: 60, loop: false, drill: false });
+    f.audio.src = 'audio/episode.mp4';
+    await settle();
+    // Simulate a DOM/loop trigger syncing the initial practice range.
+    f.w.document.dispatchEvent(new f.w.Event('click'));
+    f.w.document.getElementById('steps')?.click?.();
+    f.audio.currentTime = 41; // currentTime setter triggers syncRange()
+    await settle();
+    const beforeSleepRanges = f.commands.filter(c => c.action === 'range').length;
+    assert.ok(beforeSleepRanges >= 1, 'initial range synced');
+
+    // Native setSleep() resets rangeStart/rangeEnd to 0 and emits event:'sleep'.
+    f.publish({ event: 'sleep', playing: false });
+    await settle();
+
+    // Restore identical range as pre-sleep: native still holds (0,0), so JS must NOT dedup-skip it.
+    f.audio.currentTime = 41;
+    await settle();
+    const afterSleepRanges = f.commands.filter(c => c.action === 'range');
+    assert.ok(afterSleepRanges.length > beforeSleepRanges, 'syncRange must re-send range to native after native sleep reset');
+  } finally {
+    f.dom.window.close();
+  }
+});
+
 test('local media goes to Android without assigning a source to the WebView decoder', async () => {
   const f = fixture();
   let metadata = 0; f.audio.addEventListener('loadedmetadata', () => metadata++);

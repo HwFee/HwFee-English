@@ -10,8 +10,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.Arrays;
 
 /** Decode a sentence to a bounded cache file; no following samples reach the player. */
@@ -26,10 +24,8 @@ final class SentenceClip {
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建句子音频缓存");
         String identity = source.getCanonicalPath() + ":" + source.length() + ":" + source.lastModified()
                 + ":" + startMillis + ":" + endMillis;
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8));
-        StringBuilder key = new StringBuilder();
-        for (byte b : digest) key.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
-        File clip = new File(directory, key + ".wav");
+        String hex = IoSupport.sha256Hex(identity);
+        File clip = new File(directory, hex + ".wav");
         if (clip.length() > 44) {
             touch(clip);
             return clip;
@@ -68,14 +64,16 @@ final class SentenceClip {
             if (raw) {
                 pcm = new PcmSentence(target, sampleRate, channels, startUs, endUs);
                 ByteBuffer buffer = ByteBuffer.allocate(256 * 1024);
-                while (extractor.getSampleTime() >= 0 && extractor.getSampleTime() < endUs) {
+                long sampleTime = extractor.getSampleTime();
+                while (sampleTime >= 0 && sampleTime < endUs) {
                     checkCancelled();
                     buffer.clear();
                     int size = extractor.readSampleData(buffer, 0);
                     if (size < 0) break;
                     buffer.position(0).limit(size);
-                    pcm.append(buffer, extractor.getSampleTime());
+                    pcm.append(buffer, sampleTime);
                     extractor.advance();
+                    sampleTime = extractor.getSampleTime();
                 }
             } else {
                 codec = MediaCodec.createDecoderByType(inputFormat.getString(MediaFormat.KEY_MIME));
@@ -87,9 +85,11 @@ final class SentenceClip {
                 boolean inputEnded = false, outputEnded = false;
                 long deadline = SystemClock.elapsedRealtime() + 30_000;
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                int loopCount = 0;
                 while (!outputEnded) {
                     checkCancelled();
-                    if (SystemClock.elapsedRealtime() > deadline) throw new IOException("句子音频解码超时");
+                    if ((++loopCount & 15) == 0 && SystemClock.elapsedRealtime() > deadline)
+                        throw new IOException("句子音频解码超时");
                     boolean queued = false;
                     while (!inputEnded) {
                         int index = codec.dequeueInputBuffer(0);

@@ -4,15 +4,12 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -143,11 +140,8 @@ final class LlmClient {
         if (key == null || key.trim().isEmpty()) {
             throw new IllegalArgumentException("还没有配置翻译密钥");
         }
-        for (int i = 0; i < key.length(); i++) {
-            char character = key.charAt(i);
-            if (character < 32 || character == 127) {
-                throw new IllegalArgumentException("翻译密钥格式无效，请重新粘贴");
-            }
+        if (NetSupport.hasControlChars(key)) {
+            throw new IllegalArgumentException("翻译密钥格式无效，请重新粘贴");
         }
     }
 
@@ -170,25 +164,15 @@ final class LlmClient {
             payload.getJSONArray("messages").getJSONObject(0).put("content", system);
             if (json) payload.put("response_format", new JSONObject().put("type", "json_object"));
 
-            connection = (HttpURLConnection) new URL(config.baseUrl + "/chat/completions").openConnection();
-            connection.setRequestMethod("POST");
-            connection.setConnectTimeout(connectTimeout);
-            connection.setReadTimeout(readTimeout);
-            // A provider URL must not redirect a request carrying the user's API key.
-            connection.setInstanceFollowRedirects(false);
-            connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            connection.setRequestProperty("Authorization", "Bearer " + key.trim());
-            connection.setRequestProperty("Accept", "application/json");
-            byte[] request = payload.toString().getBytes(StandardCharsets.UTF_8);
-            connection.setFixedLengthStreamingMode(request.length);
-            try (OutputStream out = connection.getOutputStream()) {
-                out.write(request);
-            }
+            connection = openConnection(config.baseUrl + "/chat/completions", "POST", key, readTimeout, true);
+            NetSupport.writeFixedBody(connection, payload.toString().getBytes(StandardCharsets.UTF_8));
 
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new TranslationException(httpError(status));
-            try (InputStream in = connection.getInputStream()) {
+            if (status < 200 || status >= 300) {
+                NetSupport.closeErrorStream(connection);
+                throw new TranslationException(httpError(status));
+            }
+            try (InputStream in = IoSupport.openDecodedStream(connection)) {
                 String body = readResponse(in);
                 try { usage = new JSONObject(body).optJSONObject("usage"); } catch (JSONException ignored) { /* Invalid provider response. */ }
                 String result = parseTranslation(body);
@@ -205,7 +189,7 @@ final class LlmClient {
         } catch (JSONException error) {
             throw new TranslationException("无法生成翻译请求");
         } finally {
-            if (connection != null) connection.disconnect();
+            NetSupport.disconnect(connection);
             if (usageObserver != null) try {
                 usageObserver.record(config, system.equals(ANALYSIS_SYSTEM) ? "analysis" : system.equals(BATCH_SYSTEM) ? "pretranslation" : "translation",
                         success, usage, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
@@ -414,16 +398,13 @@ final class LlmClient {
         validateKey(key);
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(config.baseUrl + "/models").openConnection();
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(connectTimeout);
-            connection.setReadTimeout(Math.min(readTimeout, 20000));
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestProperty("Authorization", "Bearer " + key.trim());
-            connection.setRequestProperty("Accept", "application/json");
+            connection = openConnection(config.baseUrl + "/models", "GET", key, Math.min(readTimeout, 20000), false);
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new TranslationException(httpError(status));
-            try (InputStream in = connection.getInputStream()) {
+            if (status < 200 || status >= 300) {
+                NetSupport.closeErrorStream(connection);
+                throw new TranslationException(httpError(status));
+            }
+            try (InputStream in = IoSupport.openDecodedStream(connection)) {
                 return parseModels(readResponse(in));
             }
         } catch (TranslationException error) {
@@ -433,8 +414,19 @@ final class LlmClient {
         } catch (IOException error) {
             throw new TranslationException("无法连接翻译接口，请检查网络和接口地址");
         } finally {
-            if (connection != null) connection.disconnect();
+            NetSupport.disconnect(connection);
         }
+    }
+
+    private HttpURLConnection openConnection(String url, String method, String key,
+                                             int requestReadTimeout, boolean jsonBody) throws IOException {
+        Map<String, String> headers = NetSupport.headers(
+                "Authorization", "Bearer " + key.trim(),
+                "Accept", "application/json",
+                "Accept-Encoding", "gzip");
+        if (jsonBody) headers.put("Content-Type", "application/json; charset=utf-8");
+        // NetSupport.open disables redirects so a provider URL cannot forward the user's API key.
+        return NetSupport.open(url, method, connectTimeout, requestReadTimeout, headers);
     }
 
     private static List<Model> parseModels(String body) throws TranslationException {
@@ -464,11 +456,7 @@ final class LlmClient {
     private static String validModelText(Object value) {
         if (!(value instanceof String)) return null;
         String text = ((String) value).trim();
-        if (text.isEmpty() || text.length() > 200) return null;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c < 32 || c == 127) return null;
-        }
+        if (text.isEmpty() || text.length() > 200 || NetSupport.hasControlChars(text)) return null;
         return text;
     }
 
@@ -481,16 +469,12 @@ final class LlmClient {
     }
 
     private static String readResponse(InputStream in) throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        byte[] chunk = new byte[8192];
-        int count;
-        while ((count = in.read(chunk)) != -1) {
-            if (count > MAX_RESPONSE_BYTES - buffer.size()) {
+        try {
+            byte[] bytes = IoSupport.readBounded(in, MAX_RESPONSE_BYTES);
+            return new String(bytes, StandardCharsets.UTF_8);
+        } catch (IoSupport.SizeLimitExceededException error) {
                 throw new TranslationException("翻译接口返回内容过大，请检查接口设置");
-            }
-            buffer.write(chunk, 0, count);
         }
-        return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private static String parseTranslation(String body) throws TranslationException {

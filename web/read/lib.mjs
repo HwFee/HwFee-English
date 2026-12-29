@@ -1,5 +1,44 @@
 import { decode } from './vendor/decode.mjs';
 
+export const DAY_FORMATTER = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
+const WORD_RE = /[A-Za-z]+(?:[-‐‑’‘ʼ'][A-Za-z]+)*/g;
+const wordCountMemo = new WeakMap();
+
+export function localDate(at = Date.now()) {
+  return DAY_FORMATTER.format(at instanceof Date ? at : new Date(at));
+}
+
+export function readJsonStorage(key, fallback = null) {
+  try {
+    const raw = globalThis.localStorage?.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch { return fallback; }
+}
+
+export function writeJsonStorage(key, value) {
+  try {
+    const raw = JSON.stringify(value);
+    globalThis.localStorage?.setItem(key, raw);
+    return raw;
+  } catch { return null; }
+}
+
+// Both tabs are iframes on the app origin. An iframe receives its own injected Capacitor, but
+// calls made through it never resolve; the top window owns the working bridge.
+export function capacitor() {
+  try { return window.top?.Capacitor ?? window.Capacitor ?? null; }
+  catch { return window.Capacitor ?? null; }
+}
+
+export function countWords(paragraphs) {
+  if (!Array.isArray(paragraphs)) return 0;
+  const cached = wordCountMemo.get(paragraphs);
+  if (cached !== undefined) return cached;
+  const count = paragraphs.join(' ').match(WORD_RE)?.length || 0;
+  wordCountMemo.set(paragraphs, count);
+  return count;
+}
+
 export function parseCookie(input) {
   let text = String(input || '').trim();
   if(text.startsWith('{')){try{const json=JSON.parse(text);const obj=json['请求 Cookie']||json.cookies||json;text=Object.entries(obj).filter(([k])=>['auth_token','csrftoken','_c_WBKFRo'].includes(k)).map(([k,v])=>k+'='+v).join('; ');}catch{throw new Error('Cookie JSON 格式无效');}}

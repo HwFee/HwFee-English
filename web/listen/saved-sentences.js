@@ -8,19 +8,33 @@
   try { lessons = JSON.parse(document.getElementById('data').textContent).lessons || []; } catch {}
   let request = 0, lease = '', activeKey = '', playing = false, loading = false, end = 0;
   let refresh, cancelMetadata, listener, frame = 0, sequence = -1;
+  const buttonPaint = new WeakMap();
+  const svgPaint = new WeakMap();
+  const PLAY_ICON = '<path d="M8.2 5.6v12.8a1.2 1.2 0 0 0 1.84 1.02l10.1-6.4a1.2 1.2 0 0 0 0-2.04l-10.1-6.4A1.2 1.2 0 0 0 8.2 5.6z"/>';
+  const PAUSE_ICON = '<rect x="7" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>';
 
   function paint() {
     for (const button of document.querySelectorAll('#saved .sv-play,#saved button[data-k]:not([data-remove-saved]),#rvP')) {
       const active = button.id === 'rvP' ? Boolean(activeKey) : button.dataset.k === activeKey;
-      button.disabled = active && loading;
-      button.setAttribute('aria-busy', String(active && loading));
+      const disabled = active && loading;
       const label = active && playing ? '暂停句子' : '播放句子';
-      button.setAttribute('aria-label', label);
-      button.style.opacity = active && loading ? '.5' : '';
-      const svg = button.querySelector('svg');
-      if (svg) svg.innerHTML = active && playing
-        ? '<rect x="7" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'
-        : '<path d="M8.2 5.6v12.8a1.2 1.2 0 0 0 1.84 1.02l10.1-6.4a1.2 1.2 0 0 0 0-2.04l-10.1-6.4A1.2 1.2 0 0 0 8.2 5.6z"/>';
+      const opacity = disabled ? '.5' : '';
+      const icon = active && playing ? PAUSE_ICON : PLAY_ICON;
+      const prev = buttonPaint.get(button);
+      const svg = prev && prev.svg && prev.svg.isConnected && prev.svg.parentNode === button
+        ? prev.svg : button.querySelector('svg');
+      const iconCurrent = !svg || svgPaint.get(svg) === icon;
+      if (prev && prev.disabled === disabled && prev.label === label && prev.opacity === opacity && iconCurrent) continue;
+      if (button.disabled !== disabled) button.disabled = disabled;
+      const busy = String(disabled);
+      if (button.getAttribute('aria-busy') !== busy) button.setAttribute('aria-busy', busy);
+      if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+      if (button.style.opacity !== opacity) button.style.opacity = opacity;
+      if (svg && !iconCurrent) {
+        svg.innerHTML = icon;
+        svgPaint.set(svg, icon);
+      }
+      buttonPaint.set(button, { disabled, label, opacity, icon, svg });
     }
   }
   function errorMessage(error) {

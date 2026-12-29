@@ -1,18 +1,5 @@
 @charset "UTF-8";
 
-@font-face {
-  font-family: 'Noto Sans SC';
-  src: url('../fonts/NotoSansSC.woff2') format('woff2');
-  font-weight: 100 900;
-  font-display: swap;
-}
-@font-face {
-  font-family: 'Literata';
-  src: url('../fonts/Literata.woff2') format('woff2');
-  font-weight: 100 900;
-  font-display: swap;
-}
-
 .reader-feedback {
   position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 90;
   width: max-content; max-width: calc(100vw - 32px); padding: 10px 16px;
@@ -37,10 +24,10 @@
   --ease: cubic-bezier(.22, .8, .24, 1);
   --danger: #FF3B30;
   --ok: #34C759;
-  --ui: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
-        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --serif: "Literata", "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia,
-           "Times New Roman", "Songti SC", "SimSun", serif;
+  --ui: var(--hwfee-font-ui, system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
+        "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif);
+  --serif: var(--hwfee-font-serif, Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua",
+           "Times New Roman", "Songti SC", "Noto Serif CJK SC", "SimSun", serif);
   --reading: 19px;
 }
 
@@ -89,38 +76,21 @@ a { color: inherit; text-decoration: none; }
 
 .progress span {
   display: block;
-  width: 0;
+  width: 100%;
   height: 100%;
   background: var(--acc);
-  transition: width .12s linear;
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  will-change: transform;
 }
 
 /* ---------- floating glass controls ---------- */
 
-.glass-btn {
-  position: fixed;
-  z-index: 60;
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  color: var(--ink2);
-  background: rgba(252, 252, 253, .62);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, .55);
-  box-shadow: 0 10px 26px rgba(29, 29, 31, .16), inset 0 1px 0 rgba(255, 255, 255, .75);
-}
-
+.glass-btn,
 .glass-capsule {
   position: fixed;
   z-index: 60;
   height: 44px;
-  display: flex;
-  align-items: center;
-  border-radius: 999px;
-  color: var(--ink);
   background: rgba(252, 252, 253, .62);
   -webkit-backdrop-filter: blur(18px) saturate(180%);
   backdrop-filter: blur(18px) saturate(180%);
@@ -128,22 +98,36 @@ a { color: inherit; text-decoration: none; }
   box-shadow: 0 10px 26px rgba(29, 29, 31, .16), inset 0 1px 0 rgba(255, 255, 255, .75);
 }
 
+.glass-btn {
+  width: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--ink2);
+}
+
+.glass-capsule {
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+  color: var(--ink);
+}
+
 .glass-capsule button {
+  display: grid;
+  place-items: center;
   min-width: 44px;
   height: 44px;
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
 }
-
-.glass-capsule button { display: grid; place-items: center; }
 .size-glyph { display: grid; place-items: center; width: 28px; color: var(--ink2); }
 
-.refresh { top: calc(env(safe-area-inset-top) + 10px); right: 12px; }
-.hwfee-native-chrome .refresh { display: none; }
-.hwfee-native-chrome .chrome { display: none; }
-.chrome-back { top: calc(env(safe-area-inset-top) + 10px); left: 12px; }
-.size-capsule { top: calc(env(safe-area-inset-top) + 10px); right: 12px; }
+.refresh, .chrome-back, .size-capsule { top: calc(env(safe-area-inset-top) + 10px); }
+.refresh, .size-capsule { right: 12px; }
+.chrome-back { left: 12px; }
+.hwfee-native-chrome .refresh, .hwfee-native-chrome .chrome { display: none; }
 
 .refresh.is-busy { color: var(--acc); }
 .refresh.is-busy svg { animation: spin 1s linear infinite; }
@@ -204,7 +188,6 @@ a { color: inherit; text-decoration: none; }
   background: var(--acc);
   animation: hwfee-pulse 1.4s ease-in-out infinite;
 }
-.sync-pill[hidden] { display: none; }
 
 @keyframes hwfee-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 @keyframes hwfee-shimmer {
@@ -225,12 +208,11 @@ h1 {
 
 .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 
-.stat {
+.stat, .hero, .rcard {
   background: var(--surface);
-  border-radius: 20px;
-  padding: 16px 18px;
   box-shadow: 0 0 0 .5px rgba(0, 0, 0, .04);
 }
+.stat { border-radius: 20px; padding: 16px 18px; }
 
 .stat .k { font-size: 12.5px; color: var(--ink2); font-weight: 500; }
 .stat .v { font-size: 30px; font-weight: 700; letter-spacing: -.03em; margin-top: 2px; font-variant-numeric: tabular-nums; }
@@ -241,15 +223,20 @@ h1 {
   margin-top: 16px;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
   border-radius: 24px;
   padding: 16px;
-  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .04);
-  transition: transform .2s var(--ease);
-  cursor: pointer;
 }
 
-.hero:active { transform: scale(.99); }
+.hero, .rcard {
+  transition: transform .2s var(--ease);
+  cursor: pointer;
+  /* Long-press opens the mark-as-read card instead of the system link menu. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.hero:active, .rcard:active { transform: scale(.99); }
 
 /* Square cover tiles, same as the 精听 library. */
 .cover {
@@ -328,15 +315,11 @@ h2 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; margin: 30px 0 1
   display: flex;
   gap: 12px;
   align-items: center;
-  background: var(--surface);
   border-radius: 20px;
   padding: 14px;
-  box-shadow: 0 0 0 .5px rgba(0, 0, 0, .04);
-  transition: transform .2s var(--ease);
-  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 84px;
 }
-
-.rcard:active { transform: scale(.99); }
 
 .rcard .cover { width: 56px; height: 56px; border-radius: 12px; font-size: 20px; }
 
@@ -384,9 +367,6 @@ h2 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; margin: 30px 0 1
 .rpill.is-unread { color: var(--ink2); background: var(--track); }
 .rpill.is-reading { color: var(--acc-ink); background: var(--acc-soft); }
 .rpill.is-read { color: var(--ink3); padding-left: 0; padding-right: 0; }
-
-/* Long-press opens the mark-as-read card instead of the system link menu. */
-.hero, .rcard { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 
 @media (max-width: 520px) {
   .hero .cover, .skel-cover { width: 96px; height: 96px; border-radius: 18px; }
@@ -492,7 +472,6 @@ h2 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; margin: 30px 0 1
 
 /* Legend under the chips: samples of each word highlight + counts. */
 .legend { display: flex; gap: 12px; margin-top: 10px; font-size: 12.5px; color: var(--ink2); }
-.legend[hidden] { display: none; }
 .legend .lg { padding: 0 4px; border-radius: 3px; font-weight: 600; }
 .legend .lg-wb { background: var(--acc-soft); color: var(--acc-ink); }
 .legend .lg-today {
@@ -512,7 +491,7 @@ article {
   letter-spacing: .003em;
 }
 
-article .para { margin: 0 0 1em; }
+article .para { margin: 0 0 1em; content-visibility: auto; contain-intrinsic-size: auto 120px; }
 article p { margin: 0; }
 
 .end { margin-top: 56px; text-align: center; }

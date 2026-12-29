@@ -58,7 +58,7 @@ private fun PreviewSurface(chrome: @Composable BoxScope.() -> Unit) {
 @Composable
 fun GlassTabBarPreview() {
     PreviewSurface {
-        Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) { GlassTabBar(collapse = 0f) }
+        Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter)) { GlassTabBar(collapse = { 0f }) }
     }
 }
 
@@ -69,7 +69,7 @@ fun GlassTabBarPreview() {
 fun GlassActionPreview() {
     PreviewSurface {
         Box(Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()) {
-            GlassAction(collapse = 0f)
+            GlassAction(collapse = { 0f })
         }
     }
 }

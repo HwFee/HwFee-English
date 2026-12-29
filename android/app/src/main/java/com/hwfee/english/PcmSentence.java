@@ -14,6 +14,8 @@ final class PcmSentence implements Closeable {
     private final int sampleRate, channels, frameBytes;
     private final long startUs, endUs;
     private long bytes;
+    private final byte[] staging = new byte[64 * 1024];
+    private int staged;
 
     PcmSentence(File file, int sampleRate, int channels, long startUs, long endUs) throws IOException {
         if (sampleRate <= 0 || channels < 1 || channels > 8 || startUs < 0 || endUs <= startUs)
@@ -36,12 +38,19 @@ final class PcmSentence implements Closeable {
         ByteBuffer selected = pcm.duplicate();
         selected.position(pcm.position() + (int) first * frameBytes);
         selected.limit(pcm.position() + (int) last * frameBytes);
-        byte[] block = new byte[Math.min(16 * 1024, selected.remaining())];
         while (selected.hasRemaining()) {
-            int count = Math.min(block.length, selected.remaining());
-            selected.get(block, 0, count);
-            output.write(block, 0, count);
+            int count = Math.min(staging.length - staged, selected.remaining());
+            selected.get(staging, staged, count);
+            staged += count;
             bytes += count;
+            if (staged == staging.length) flushStaging();
+        }
+    }
+
+    private void flushStaging() throws IOException {
+        if (staged > 0) {
+            output.write(staging, 0, staged);
+            staged = 0;
         }
     }
 
@@ -53,6 +62,7 @@ final class PcmSentence implements Closeable {
 
     @Override public void close() throws IOException {
         try {
+            flushStaging();
             ByteBuffer header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
             header.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt((int) bytes + 36);
             header.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16);

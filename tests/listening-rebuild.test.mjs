@@ -79,6 +79,22 @@ test('the first drill sentence cannot complete the stage, and the last must fini
   dom.window.close();
 });
 
+const readJavaStrings = expr => [...expr.matchAll(/"(?:\\.|[^"\\])*"/g)].map(m => JSON.parse(m[0])).join('');
+const fieldBody = name => {
+  const m = new RegExp(`private static final String(?:\\[\\])? ${name} =([\\s\\S]*?);\\s*(?=private static|\\/\\*\\*|static )`).exec(lessonServer);
+  assert.ok(m, `missing LessonServer field ${name}`);
+  return m[1];
+};
+const parseArray = (body, syms) => [...body.matchAll(/"(?:\\.|[^"\\])*"|[A-Z_]+(?:\s*\+\s*[A-Z_]+)*/g)]
+  .map(m => m[0].startsWith('"') ? JSON.parse(m[0]) : m[0].split(/\s*\+\s*/).map(k => syms[k] ?? k).join(''));
+const nativeHooks = readJavaStrings(fieldBody('NATIVE_HOOKS'));
+const nativeHookMarker = readJavaStrings(fieldBody('NATIVE_HOOK_MARKER'));
+const nativeSyms = { NATIVE_HOOKS: nativeHooks, NATIVE_HOOK_MARKER: nativeHookMarker };
+const nativeTargets = parseArray(fieldBody('NATIVE_AUDIO_TARGETS'), nativeSyms);
+const nativeReplacements = parseArray(fieldBody('NATIVE_AUDIO_REPLACEMENTS'), nativeSyms);
+assert.ok(nativeTargets.length > 1 && nativeTargets.length === nativeReplacements.length);
+const applyNativeHooks = code => nativeTargets.reduce((out, t, i) => out.replaceAll(t, nativeReplacements[i]), code);
+
 test('served saved-sentence navigation waits for metadata and matches the original sentence text', async () => {
   const data = { id: 'test', title: 'Test', podcast: '', audio: '', ui: 'zh', source_lang: 'en', target_lang: 'zh', notes: [],
     segments: [{ n: 1, from: 0, to: 3, start: 0, end: 30, rate: 100 }],
@@ -94,12 +110,8 @@ test('served saved-sentence navigation waits for metadata and matches the origin
     audio.pause = () => { paused = true; };
     w.requestAnimationFrame = () => 1; w.cancelAnimationFrame = () => {};
     w.eval(progress); w.eval(savedState);
-    const method = lessonServer.slice(lessonServer.indexOf('static String injectNativeAudioHooks'));
-    const literal = method.slice(method.indexOf('String hooks ='), method.indexOf('return html.replace'));
-    const hooks = [...literal.matchAll(/"(?:\\.|[^"\\])*"/g)].map(match => JSON.parse(match[0])).join('');
-    const marker = 'renderTop();renderSteps();renderStage();renderTicks();renderSide();renderCtl();renderTime();';
     const code = [...w.document.querySelectorAll('script')].find(node => !node.type && node.textContent.includes('function tick()')).textContent;
-    w.eval(code.replace(marker, hooks + marker).replace(/\}\)\(\);\s*$/, 'window.testState=st;})();'));
+    w.eval(code.replace(nativeHookMarker, nativeHooks + nativeHookMarker).replace(/\}\)\(\);\s*$/, 'window.testState=st;})();'));
     w.__hwfeeOpenSentence({ n: 1, a: 15, s: 'Sentence number 2.' });
     assert.equal(plays, 0);
     ready = 4; audio.dispatchEvent(new w.Event('loadedmetadata'));
@@ -117,11 +129,7 @@ test('served saved-sentence navigation waits for metadata and matches the origin
 });
 
 test('a delayed second-stage tick stops the current sentence instead of advancing to the next', () => {
-  let tick = template.slice(template.indexOf('function tick(){'), template.indexOf('au.addEventListener("play"'));
-  const method = lessonServer.slice(lessonServer.indexOf('static String injectNativeAudioHooks'), lessonServer.indexOf('static String injectActivityFixes'));
-  for (const replacement of method.matchAll(/\.replace\(("(?:\\.|[^"\\])*"),\s*("(?:\\.|[^"\\])*")\)/g)) {
-    tick = tick.replaceAll(JSON.parse(replacement[1]), JSON.parse(replacement[2]));
-  }
+  let tick = applyNativeHooks(template.slice(template.indexOf('function tick(){'), template.indexOf('au.addEventListener("play"')));
   for (const step of [0, 1, 2, 3]) {
     const state = { cur: 0, seg: 0, step, steps: {} };
     const audio = { currentTime: 10.8, paused: false, pause() { this.paused = true; } };
@@ -136,11 +144,7 @@ test('a delayed second-stage tick stops the current sentence instead of advancin
 });
 
 test('bounded native drill and loop wait for decoder completion instead of a page timer', () => {
-  let tick = template.slice(template.indexOf('function tick(){'), template.indexOf('au.addEventListener("play"'));
-  const method = lessonServer.slice(lessonServer.indexOf('static String injectNativeAudioHooks'), lessonServer.indexOf('static String injectActivityFixes'));
-  for (const replacement of method.matchAll(/\.replace\(("(?:\\.|[^"\\])*"),\s*("(?:\\.|[^"\\])*")\)/g)) {
-    tick = tick.replaceAll(JSON.parse(replacement[1]), JSON.parse(replacement[2]));
-  }
+  let tick = applyNativeHooks(template.slice(template.indexOf('function tick(){'), template.indexOf('au.addEventListener("play"')));
   for (const loop of [false, true]) {
     const state = { cur: 0, seg: 0, step: 1, steps: {} };
     let pauses = 0;

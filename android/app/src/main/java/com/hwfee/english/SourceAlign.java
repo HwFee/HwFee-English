@@ -11,6 +11,10 @@ package com.hwfee.english;
  * keeps a rewritten or hallucinated segment from being accepted.
  */
 final class SourceAlign {
+    private static final java.util.regex.Pattern MEANINGFUL_LABEL = java.util.regex.Pattern.compile(
+            "其他|其它|未知|未分析|未解析|未识别|待分析|未标注|标点(?:符号)?|分隔符|other|unknown|unanalysed|unanalyzed|punctuation",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
     private SourceAlign() { }
 
     static boolean space(char value) {
@@ -54,7 +58,23 @@ final class SourceAlign {
     /** Start offset of the first place at or after {@code cursor} where {@code part} matches, else -1. */
     static int startOf(String source, int cursor, String part) {
         if (source == null || part == null || part.isEmpty()) return -1;
-        for (int at = Math.max(0, cursor); at <= source.length(); at++) {
+        int from = Math.max(0, cursor);
+        char first = 0;
+        for (int i = 0; i < part.length(); i++) {
+            char c = part.charAt(i);
+            if (!space(c)) { first = c; break; }
+        }
+        if (first != 0) {
+            int length = source.length();
+            while (from <= length) {
+                int pos = source.indexOf(first, from);
+                if (pos < 0) return -1;
+                if (matchAt(source, pos, part) >= 0) return pos;
+                from = pos + 1;
+            }
+            return -1;
+        }
+        for (int at = from; at <= source.length(); at++) {
             int end = matchAt(source, at, part);
             if (end >= 0) {
                 while (at < source.length() && space(source.charAt(at))) at++;
@@ -108,7 +128,9 @@ final class SourceAlign {
     }
 
     static boolean meaningfulLabel(String label) {
-        if (label == null || label.trim().isEmpty()) return false;
-        return !label.trim().matches("(?i)其他|其它|未知|未分析|未解析|未识别|待分析|未标注|标点(?:符号)?|分隔符|other|unknown|unanalysed|unanalyzed|punctuation");
+        if (label == null) return false;
+        String trimmed = label.trim();
+        if (trimmed.isEmpty()) return false;
+        return !MEANINGFUL_LABEL.matcher(trimmed).matches();
     }
 }

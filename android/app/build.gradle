@@ -25,14 +25,15 @@ android {
         applicationId "com.hwfee.english"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 18
-        versionName "1.0.17"
+        versionCode 19
+        versionName "1.0.18"
+        resourceConfigurations += ['zh', 'zh-rCN', 'en']
         testInstrumentationRunner = project.findProperty('hwfeeTestRunner') ?: 'androidx.test.runner.AndroidJUnitRunner'
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             // Exclude unused glasmio/sfcompose/*.sfc bundles (~71 MB); hwfeeIconResolver supplies all icons.
-            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:!*.sfc'
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:!*.sfc:!player.template.html'
         }
     }
     signingConfigs {
@@ -54,12 +55,50 @@ android {
             if (hasKeystore) signingConfig signingConfigs.release
         }
     }
+    packaging {
+        jniLibs {
+            // LiquidMenuNativeField is unused in this app; drop ~1.3 MB of unused SDF native libs.
+            excludes += ['**/libglasmio_liquid_menu_sdf.so']
+        }
+        dex {
+            // Compress classes.dex inside the APK; PackageManager extracts and dexopts it at
+            // install time so ART runs precompiled code without re-reading dex from the zip.
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += [
+                'META-INF/{AL2.0,LGPL2.1}',
+                'META-INF/*.version',
+                'META-INF/CHANGES',
+                'META-INF/README.md',
+                'kotlin/**/*.kotlin_builtins',
+                'kotlin-tooling-metadata.json',
+                'DebugProbesKt.bin',
+                'org/**',
+                // Keep one Apache-2.0 license text and all third-party notices; drop byte-identical duplicates.
+                'META-INF/glasmio/*/LICENSE',
+                'META-INF/glasmio/*/licenses/Apache-2.0.txt',
+                'META-INF/androidx/collection/**/LICENSE.txt',
+                'META-INF/androidx/lifecycle/**/LICENSE.txt',
+            ]
+        }
+    }
     testOptions {
         unitTests.all {
             // The host JDK strips Origin by default; Android's native transport sends it.
             systemProperty 'sun.net.http.allowRestrictedHeaders', 'true'
         }
     }
+}
+
+configurations.configureEach {
+    // hwfeeIconResolver covers every icon this app renders and never delegates to
+    // MaterialGlasmioIconResolver, whose fallback map references material-icons-extended
+    // (~11,000 icon classes, 34 MB AAR) and reorderable (only IosReorderableGroupKt, unused).
+    exclude group: 'androidx.compose.material', module: 'material-icons-extended'
+    exclude group: 'androidx.compose.material', module: 'material-icons-extended-android'
+    exclude group: 'sh.calvin.reorderable', module: 'reorderable'
+    exclude group: 'sh.calvin.reorderable', module: 'reorderable-android'
 }
 
 repositories {

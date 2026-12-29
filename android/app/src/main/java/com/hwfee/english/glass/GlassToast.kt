@@ -24,18 +24,17 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -47,17 +46,11 @@ import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
 
-private fun toastPhosphor(vararg paths: String) = ImageVector.Builder(
-    name = "toastBadge", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 256f, viewportHeight = 256f)
-    .apply { for (d in paths) addPath(pathData = addPathNodes(d), fill = SolidColor(Color.Black)) }
-    .build()
-
-private val toastCheckIcon = toastPhosphor(
+private val toastCheckIcon = phosphor(
     "M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z")
-private val toastErrorIcon = toastPhosphor(
+private val toastErrorIcon = phosphor(
     "M148,200a20,20,0,1,1-20-20A20,20,0,0,1,148,200Zm-20-40a12,12,0,0,0,12-12V48a12,12,0,0,0-24,0V148A12,12,0,0,0,128,160Z")
-private val toastInfoIcon = toastPhosphor(
+private val toastInfoIcon = phosphor(
     "M108,84a16,16,0,1,1,16,16A16,16,0,0,1,108,84Zm128,44A108,108,0,1,1,128,20,108.12,108.12,0,0,1,236,128Zm-24,0a84,84,0,1,0-84,84A84.09,84.09,0,0,0,212,128Zm-72,36.68V132a20,20,0,0,0-20-20,12,12,0,0,0-4,23.32V168a20,20,0,0,0,20,20,12,12,0,0,0,4-23.32Z")
 
 /**
@@ -66,15 +59,18 @@ private val toastInfoIcon = toastPhosphor(
  */
 @Composable
 fun GlassToast(modifier: Modifier = Modifier) {
-    val snap = GlassToastState.state.value
-    val progress by animateFloatAsState(
-        if (snap.visible) 1f else 0f,
-        animationSpec = if (snap.visible) spring(dampingRatio = 0.78f, stiffness = 420f) else tween(180),
+    val progress = animateFloatAsState(
+        if (GlassToastState.state.value.visible) 1f else 0f,
+        animationSpec = if (GlassToastState.state.value.visible) spring(dampingRatio = 0.78f, stiffness = 420f) else tween(180),
         label = "glassToast")
-    if (!snap.visible && progress <= 0.001f) return
+    // Derived boolean only flips twice per transition; animation frames never recompose text/glass.
+    val mounted by remember { derivedStateOf { GlassToastState.state.value.visible || progress.value > 0.001f } }
+    if (!mounted) return
+    val snap = GlassToastState.state.value
 
     val backdrop = LocalGlassBackdrop.current
     val dark = GlassState.isDark.value
+    val fontFamily = GlassState.fontFamily.value
     val ink = if (dark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F)
     val secondaryInk = if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
     val accent = if (dark) Color(0xFF2997FF) else Color(0xFF0071E3)
@@ -87,11 +83,12 @@ fun GlassToast(modifier: Modifier = Modifier) {
                 .widthIn(max = 360.dp)
                 .defaultMinSize(minHeight = 44.dp)
                 .graphicsLayer {
-                    translationY = -20.dp.toPx() * (1f - progress)
-                    val s = 0.86f + 0.14f * progress
+                    val p = progress.value
+                    translationY = -20.dp.toPx() * (1f - p)
+                    val s = 0.86f + 0.14f * p
                     scaleX = s
                     scaleY = s
-                    alpha = progress.coerceIn(0f, 1f)
+                    alpha = p.coerceIn(0f, 1f)
                 },
             backdrop = backdrop,
             shape = Capsule(),
@@ -106,22 +103,22 @@ fun GlassToast(modifier: Modifier = Modifier) {
                         text = snap.message,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                        style = TextStyle(color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFamily = fontFamily))
                     if (snap.detail.isNotBlank()) {
                         BasicText(
                             text = snap.detail,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(color = secondaryInk, fontSize = 12.sp))
+                            style = TextStyle(color = secondaryInk, fontSize = 12.sp, fontFamily = fontFamily))
                     }
                 }
                 if (snap.hasUndo) {
                     BasicText(
                         text = "撤销",
-                        style = TextStyle(color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        style = TextStyle(color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = fontFamily),
                         modifier = Modifier
                             .padding(vertical = 6.dp)
-                            .clickable(role = Role.Button) { GlassState.plugin?.onToastAction("undo") })
+                            .clickable(enabled = snap.visible, role = Role.Button) { GlassState.plugin?.onToastAction("undo") })
                 }
             }
         }

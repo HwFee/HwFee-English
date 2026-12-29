@@ -1,7 +1,8 @@
+import { capacitor } from './lib.mjs';
+
 // Both frames use the top window's bridge. Persistent caching and request sharing are native.
 export function nativeLlm() {
-  try { return (window.top?.Capacitor ?? window.Capacitor)?.Plugins?.Llm ?? null; }
-  catch { return window.Capacitor?.Plugins?.Llm ?? null; }
+  return capacitor()?.Plugins?.Llm ?? null;
 }
 
 function requireApi(method) {

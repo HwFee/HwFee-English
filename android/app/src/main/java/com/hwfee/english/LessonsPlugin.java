@@ -166,7 +166,7 @@ public class LessonsPlugin extends Plugin {
         FILES.execute(() -> {
             try {
                 JSObject out = new JSObject();
-                out.put("data", LessonStore.get(getContext()).libraryData().toString());
+                out.put("data", LessonStore.get(getContext()).libraryDataJson());
                 call.resolve(out);
             } catch (Exception error) { call.reject("读取课程失败，请重试"); }
         });

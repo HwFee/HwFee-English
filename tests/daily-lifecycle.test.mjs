@@ -37,6 +37,9 @@ function fixture({ sessionFails = false, saved = null, pendingState = false, pen
     closePopover() {}, openPopover() {},
     getProgress: () => null, lastArticleDate: () => null, setReading() {}, setProgress() {}, markRead() {}, markUnread() {},
     describe: () => ({ label: '待读' }), icon: () => w.document.createElement('span'),
+    localDate: date,
+    countWords: (paragraphs) => (Array.isArray(paragraphs)
+      ? paragraphs.join(' ').match(/[A-Za-z]+(?:[-‐‑’‘ʼ'][A-Za-z]+)*/g)?.length || 0 : 0),
     hasSession: async () => {
       sessions++;
       if (pendingSession) return new Promise(resolve => { resolveSession = resolve; });

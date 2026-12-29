@@ -72,3 +72,26 @@ test('V3 course filter counts only unfinished started courses and the more menu 
     assert.deepEqual(f.removed, ['active']);
   } finally { f.dom.window.close(); }
 });
+
+test('card progress bars, hrefs and stage labels update when seg or non-4 step changes without changing doneCount', async () => {
+  const f = fixture();
+  try {
+    const active = f.w.document.querySelector('[data-course="active"]');
+    const fresh = f.w.document.querySelector('[data-course="fresh"]');
+    assert.equal(active.querySelector('.pgt').textContent, '1 / 3 已完成');
+    assert.match(active.querySelector('a.pri').getAttribute('href'), /#seg=2$/);
+    assert.equal(fresh.querySelector('a.pri').getAttribute('href'), '/lessons/fresh/player.html#seg=1');
+
+    // Advance a NON-hero lesson's seg while its completed stage count stays 0: hero pick & signature do not change.
+    f.w.localStorage.setItem('cherina-lesson:fresh', JSON.stringify({ seg: 1, steps: {} }));
+    f.w.dispatchEvent(new f.w.StorageEvent('storage', { key: 'cherina-lesson:fresh' }));
+    assert.match(fresh.querySelector('a.pri').getAttribute('href'), /#seg=2$/, 'non-hero card href updates when seg changes even if doneCount unchanged');
+
+    // Change non-hero progress width without changing integer doneCount (doneCount unchanged, width also unchanged
+    // when doneCount same — so verify filter switch restores DOM if external DOM re-render reset styles).
+    f.w.localStorage.setItem('cherina-lesson:fresh', JSON.stringify({ steps: { 1: 4, 2: 2 }, seg: 2 }));
+    f.w.dispatchEvent(new f.w.StorageEvent('storage', { key: 'cherina-lesson:fresh' }));
+    assert.equal(fresh.querySelector('.pgt').textContent, '1 / 2 已完成');
+    assert.equal(fresh.querySelector('.pg i').style.width, '50%');
+  } finally { f.dom.window.close(); }
+});

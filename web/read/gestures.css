@@ -159,12 +159,14 @@
 
 .ana-seg.is-subj    { background: #ebe2ff; } .ana-seg.is-subj    .ana-tag { background: #9f7dea; }
 .ana-seg.is-pred    { background: #e7f5e9; } .ana-seg.is-pred    .ana-tag { background: #77c081; }
-.ana-seg.is-obj     { background: #fff3e0; } .ana-seg.is-obj     .ana-tag { background: #f59d20; }
+.ana-seg.is-obj,
+.ana-seg.is-coord   { background: #fff3e0; }
+.ana-seg.is-obj .ana-tag,
+.ana-seg.is-coord .ana-tag { background: #f59d20; }
 .ana-seg.is-clause  { background: #ffdad6; } .ana-seg.is-clause  .ana-tag { background: #eb6356; }
 .ana-seg.is-prep    { background: #e3f2fd; } .ana-seg.is-prep    .ana-tag { background: #37a3f2; }
 .ana-seg.is-nonpred { background: #fff5c5; } .ana-seg.is-nonpred .ana-tag { background: #b99b00; }
 .ana-seg.is-appos   { background: #fde8ef; } .ana-seg.is-appos   .ana-tag { background: #d9779b; }
-.ana-seg.is-coord   { background: #fff3e0; } .ana-seg.is-coord   .ana-tag { background: #f59d20; }
 .ana-seg.is-other   { background: #e9e9e9; } .ana-seg.is-other   .ana-tag { background: #aaaaaa; }
 
 .popover-body {
@@ -234,7 +236,6 @@
   font-weight: 600;
   color: var(--ink2);
 }
-.pop-more[hidden] { display: none; }
 
 .pop-muted { margin: 12px 0 0; font-size: 14px; line-height: 1.55; color: var(--ink2); }
 .popover-kicker + .popover-body .pop-muted { margin-top: 0; }
@@ -289,12 +290,12 @@
   .ana-seg { color: var(--ink); }
   .ana-seg.is-subj    { background: rgba(159, 125, 234, .26); }
   .ana-seg.is-pred    { background: rgba(119, 192, 129, .24); }
-  .ana-seg.is-obj     { background: rgba(245, 157, 32, .24); }
+  .ana-seg.is-obj,
+  .ana-seg.is-coord   { background: rgba(245, 157, 32, .24); }
   .ana-seg.is-clause  { background: rgba(235, 99, 86, .26); }
   .ana-seg.is-prep    { background: rgba(55, 163, 242, .26); }
   .ana-seg.is-nonpred { background: rgba(200, 168, 0, .30); }
   .ana-seg.is-appos   { background: rgba(217, 119, 155, .26); }
-  .ana-seg.is-coord   { background: rgba(245, 157, 32, .24); }
   .ana-seg.is-other   { background: rgba(170, 170, 170, .24); }
   /* Solid label blocks barely clear the card in dark mode, so lift the two darkest hues. */
   .ana-seg.is-nonpred .ana-tag { background: #d4b400; color: #1c1c1e; }

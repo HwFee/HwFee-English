@@ -67,4 +67,28 @@ public class PcmSentenceTest {
         ByteBuffer audio = data(clip, 48000, 1, 47);
         for (int i = 51; i < 98; i++) assertEquals(i * 10, audio.getShort());
     }
+
+    @Test public void stagedBuffersFlushPartialTailsOnCloseAndKeepExactSampleValuesAcrossBoundaries() throws Exception {
+        File clip = temporary.newFile();
+        int totalFrames = 120_000; // 240 KB stereo PCM: spans 64 KB staging multiple times plus partial tail.
+        try (PcmSentence pcm = new PcmSentence(clip, 48000, 2, 0, totalFrames * 1_000_000L / 48000L + 5)) {
+            for (int offset = 0; offset < totalFrames; offset += 997) {
+                int end = Math.min(totalFrames, offset + 997);
+                ByteBuffer block = ByteBuffer.allocate((end - offset) * 4).order(ByteOrder.LITTLE_ENDIAN);
+                for (int f = offset; f < end; f++) { block.putShort((short) f); block.putShort((short) ~f); }
+                block.flip();
+                pcm.append(block, offset * 1_000_000L / 48000L);
+            }
+        }
+        byte[] bytes = Files.readAllBytes(clip.toPath());
+        ByteBuffer wav = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        int dataBytes = wav.getInt(40);
+        assertEquals(bytes.length, 44 + dataBytes);
+        assertEquals(44 + dataBytes, wav.limit());
+        assertTrue(dataBytes % 4 == 0);
+        for (int pos = 44; pos < 44 + dataBytes; pos += 4) {
+            short l = wav.getShort(pos), r = wav.getShort(pos + 2);
+            assertEquals((short) ~l, r);
+        }
+    }
 }

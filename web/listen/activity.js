@@ -7,28 +7,38 @@
     const date = new Date(at);
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   };
+  let cachedRaw = null, cachedData = null, hasCached = false;
+  let summaryCache = null;
   const load = () => {
-    try {
-      const data = JSON.parse(localStorage.getItem(KEY) || 'null');
-      if (data && typeof data.days === 'object' && data.days) return data;
-    } catch {}
-    return { days: {} };
+    const raw = localStorage.getItem(KEY);
+    if (hasCached && raw === cachedRaw) return cachedData;
+    let data = null;
+    try { data = JSON.parse(raw || 'null'); } catch {}
+    if (!data || typeof data.days !== 'object' || !data.days) data = { days: {} };
+    cachedRaw = raw; cachedData = data; hasCached = true; summaryCache = null;
+    return data;
   };
   const pending = {};
-  let lastFlush = 0;
+  let lastFlush = 0, hasPending = false;
   const snapshot = () => ({ at: Date.now(), position: audio?.currentTime || 0,
     rate: audio?.playbackRate || 1, playing: Boolean(audio && !audio.paused && !audio.ended && !audio.error) });
   let previous = snapshot();
 
   function flush() {
-    if (!Object.keys(pending).length) return;
+    if (!hasPending) return;
     const data = load();
     for (const [day, seconds] of Object.entries(pending)) {
       const entry = data.days[day] ||= { sec: 0, segs: 0 };
       entry.sec = (Number(entry.sec) || 0) + seconds;
     }
-    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch { return; }
+    summaryCache = null;
+    try {
+      const serialized = JSON.stringify(data);
+      localStorage.setItem(KEY, serialized);
+      cachedRaw = serialized; cachedData = data; hasCached = true;
+    } catch { hasCached = false; return; }
     for (const day of Object.keys(pending)) delete pending[day];
+    hasPending = false;
     lastFlush = Date.now();
   }
 
@@ -49,6 +59,7 @@
         const end = Math.min(next.at, midnight);
         const key = dayKey(from);
         pending[key] = (pending[key] || 0) + (end - from) / 1000;
+        hasPending = true;
         from = end;
       }
     }
@@ -66,11 +77,18 @@
     completed[id] = dayKey(Date.now());
     const day = data.days[completed[id]] ||= { sec: 0, segs: 0 };
     day.segs = (Number(day.segs) || 0) + 1;
-    try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {}
+    summaryCache = null;
+    try {
+      const serialized = JSON.stringify(data);
+      localStorage.setItem(KEY, serialized);
+      cachedRaw = serialized; cachedData = data; hasCached = true;
+    } catch { hasCached = false; }
   }
 
   function summary(at = Date.now()) {
     const data = load();
+    const today = dayKey(at);
+    if (summaryCache && summaryCache.day === today) return { ...summaryCache.value };
     const qualifies = (date) => {
       const day = data.days[dayKey(date)];
       return Boolean(day && (Number(day.segs) > 0 || Number(day.sec) >= 120));
@@ -79,9 +97,11 @@
     if (!qualifies(cursor)) cursor.setDate(cursor.getDate() - 1);
     let streak = 0;
     while (qualifies(cursor)) { streak++; cursor.setDate(cursor.getDate() - 1); }
-    return { streak, seconds: Number(data.days[dayKey(at)]?.sec) || 0,
+    const value = { streak, seconds: Number(data.days[today]?.sec) || 0,
       segments: Object.values(data.days).reduce((sum, day) => sum + (Number(day.segs) || 0), 0),
       days: data.days };
+    summaryCache = { day: today, value };
+    return { ...value };
   }
 
   window.__hwfeeActivity = { tick, completeSegment, summary };

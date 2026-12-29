@@ -3,7 +3,7 @@
 // The Shanbay *transport* is native (a browser cannot set a Cookie header, and these calls are
 // cross-origin). Everything else — the defensive word-list decoder, the article markup parser,
 // the article-source priority — is the existing JavaScript, reused as-is.
-import { Shanbay } from './lib.mjs';
+import { Shanbay, localDate, readJsonStorage, writeJsonStorage, capacitor, countWords } from './lib.mjs';
 import { sourcePlan, crossLearningArticleId, associationWords, matchedTodayWords } from './article-source.mjs';
 
 const CACHE_PREFIX = 'hwfee:article:';
@@ -11,20 +11,14 @@ const LAST_STATE_KEY = 'hwfee:reader:last-successful';
 const STATE_SCOPE_KEY = 'hwfee:reader:session-scope';
 const CACHE_MAX_AGE_DAYS = 60;
 const CALL_TIMEOUT_MS = 45000;
+const ARTICLE_MEMO_MAX = 64;
+const articleMemo = new Map();
+let lastStateMemo = null;
+let lastPruneDay = '';
 let coverBackfill = null;
 let stateRequest = null;
 let sessionScope = null;
 const sentenceRepairs = new WeakMap();
-
-// Both tabs are iframes on the app origin. An iframe receives its own injected Capacitor, but
-// calls made through it never resolve; the top window owns the working bridge.
-function capacitor() {
-  try {
-    return window.top?.Capacitor ?? window.Capacitor ?? null;
-  } catch {
-    return window.Capacitor ?? null;
-  }
-}
 
 function plugin() {
   return capacitor()?.Plugins?.Shanbay ?? null;
@@ -55,10 +49,6 @@ async function bridgeTransport(url, init = {}) {
 
 function client() {
   return new Shanbay('', bridgeTransport);
-}
-
-function localDate() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
 }
 
 /** Article body arrives as <para><sent> markup, sometimes CDATA-wrapped. */
@@ -104,15 +94,36 @@ function cacheKey(date) {
   return CACHE_PREFIX + date;
 }
 
+const dateValidMemo = new Map();
+const dateMsMemo = new Map();
+let todayDateKey = '';
+let todayMidnightMs = 0;
+
 function validDate(date) {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const cached = dateValidMemo.get(date);
+  if (cached !== undefined) return cached;
   const parsed = new Date(date + 'T00:00:00Z');
-  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+  const ok = Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+  if (dateValidMemo.size >= 4096) dateValidMemo.clear();
+  dateValidMemo.set(date, ok);
+  return ok;
 }
 
 function dateAgeDays(date) {
   if (!validDate(date)) return Infinity;
-  return (Date.parse(localDate() + 'T00:00:00Z') - Date.parse(date + 'T00:00:00Z')) / 86400000;
+  const today = localDate();
+  if (todayDateKey !== today) {
+    todayDateKey = today;
+    todayMidnightMs = Date.parse(today + 'T00:00:00Z');
+  }
+  let dateMs = dateMsMemo.get(date);
+  if (dateMs === undefined) {
+    dateMs = Date.parse(date + 'T00:00:00Z');
+    if (dateMsMemo.size >= 4096) dateMsMemo.clear();
+    dateMsMemo.set(date, dateMs);
+  }
+  return (todayMidnightMs - dateMs) / 86400000;
 }
 
 function freshDate(date) {
@@ -149,21 +160,38 @@ function validState(state) {
 
 function readCache(date) {
   if (!freshDate(date)) return null;
+  const key = cacheKey(date);
   try {
-    const raw = localStorage.getItem(cacheKey(date));
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
+    const day = localDate();
+    const hit = articleMemo.get(key);
+    if (hit && hit.raw === raw && hit.day === day) return hit.article;
     const parsed = JSON.parse(raw);
-    return validArticle(parsed, date) ? parsed : null;
+    const article = validArticle(parsed, date) ? parsed : null;
+    setArticleMemo(key, { raw, day, article });
+    return article;
   } catch {
     return null;
   }
 }
 
+function setArticleMemo(key, entry) {
+  articleMemo.delete(key);
+  while (articleMemo.size >= ARTICLE_MEMO_MAX) {
+    const oldest = articleMemo.keys().next().value;
+    if (oldest === undefined) break;
+    articleMemo.delete(oldest);
+  }
+  articleMemo.set(key, entry);
+}
+
 function writeCache(article) {
-  try {
-    pruneCache();
-    localStorage.setItem(cacheKey(article.date), JSON.stringify(article));
-  } catch {}
+  pruneCache();
+  const key = cacheKey(article?.date);
+  const raw = writeJsonStorage(key, article);
+  if (raw !== null) setArticleMemo(key, { raw, day: localDate(), article });
+  else articleMemo.delete(key);
 }
 
 function sameSession() {
@@ -175,18 +203,27 @@ function sameSession() {
 function readLastState() {
   try {
     if (!sameSession()) return null;
-    const parsed = JSON.parse(localStorage.getItem(LAST_STATE_KEY) || 'null');
-    return validState(parsed) ? parsed : null;
+    const raw = localStorage.getItem(LAST_STATE_KEY);
+    if (!raw) { lastStateMemo = null; return null; }
+    const day = localDate();
+    if (lastStateMemo && lastStateMemo.raw === raw && lastStateMemo.scope === sessionScope
+        && lastStateMemo.day === day) return lastStateMemo.state;
+    const parsed = JSON.parse(raw);
+    const state = validState(parsed) ? parsed : null;
+    lastStateMemo = { raw, scope: sessionScope, day, state };
+    return state;
   } catch {
     return null;
   }
 }
 
 function writeLastState(state) {
+  const raw = writeJsonStorage(LAST_STATE_KEY, state);
+  if (raw === null) { lastStateMemo = null; return; }
   try {
-    localStorage.setItem(LAST_STATE_KEY, JSON.stringify(state));
     if (sessionScope) localStorage.setItem(STATE_SCOPE_KEY, sessionScope);
-  } catch {}
+    lastStateMemo = { raw, scope: sessionScope, day: localDate(), state };
+  } catch { lastStateMemo = null; }
 }
 
 /** Render the last saved day immediately while today's study records synchronize. */
@@ -198,6 +235,9 @@ export function cachedState() {
 
 /** Keeps the local archive bounded: articles older than this are dropped. */
 function pruneCache(keepDays = 60) {
+  const today = localDate();
+  if (keepDays === CACHE_MAX_AGE_DAYS && lastPruneDay === today) return;
+  lastPruneDay = today;
   const stale = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
@@ -208,6 +248,7 @@ function pruneCache(keepDays = 60) {
   }
   for (const key of stale) {
     try { localStorage.removeItem(key); } catch {}
+    articleMemo.delete(key);
   }
 }
 
@@ -330,28 +371,28 @@ async function fetchState({ force }) {
   }
 }
 
-function countWords(paragraphs) {
-  return paragraphs.join(' ').match(/[A-Za-z]+(?:[-‐‑’‘ʼ'][A-Za-z]+)*/g)?.length || 0;
-}
-
 /** Cached articles, newest first — the 近几篇 list. */
-export function cachedArticles() {
-  const out = [];
+export function cachedArticles(limit = Infinity) {
+  const keys = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (!key || !key.startsWith(CACHE_PREFIX)) continue;
-    try {
-      const article = JSON.parse(localStorage.getItem(key));
-      if (validArticle(article)) {
-        out.push({
-          date: article.date,
-          title: article.title,
-          words: countWords(article.paragraphs),
-          paragraphs: article.paragraphs.length,
-          cover: article.cover,
-        });
-      }
-    } catch {}
+    if (freshDate(key.slice(CACHE_PREFIX.length))) keys.push(key);
+  }
+  keys.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+  const out = [];
+  for (const key of keys) {
+    if (out.length >= limit) break;
+    const article = readCache(key.slice(CACHE_PREFIX.length));
+    if (article) {
+      out.push({
+        date: article.date,
+        title: article.title,
+        words: countWords(article.paragraphs),
+        paragraphs: article.paragraphs.length,
+        cover: article.cover,
+      });
+    }
   }
   return out.sort((a, b) => (a.date < b.date ? 1 : -1));
 }
@@ -373,7 +414,7 @@ async function repairArticleCovers() {
   if (!plugin()) return 0;
   const api = client();
   let updated = 0;
-  for (const { date } of cachedArticles().slice(0, 10)) {
+  for (const { date } of cachedArticles(10)) {
     const article = readCache(date);
     if (!article || article.cover) continue;
     let id;
@@ -391,7 +432,7 @@ async function repairArticleCovers() {
       // A refresh or cache clear may have changed this entry while the request was pending.
       const current = readCache(date);
       if (!current || current.source !== article.source || current.cover) continue;
-      localStorage.setItem(cacheKey(date), JSON.stringify({ ...current, cover }));
+      writeJsonStorage(cacheKey(date), { ...current, cover });
       const last = readLastState();
       if (last?.article.date === date && last.article.source === current.source && !last.article.cover) {
         writeLastState({ ...last, article: { ...last.article, cover } });

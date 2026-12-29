@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
-import android.graphics.Color;
+import android.webkit.WebResourceRequest;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.ViewGroup;
@@ -19,7 +19,9 @@ import android.widget.Toast;
 import androidx.core.view.WindowCompat;
 
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
 
 /**
  * In-app Shanbay login.
@@ -78,8 +80,8 @@ public class LoginActivity extends Activity {
         settings.setAllowContentAccess(false);
         web.setWebViewClient(new WebViewClient() {
             @Override
-            public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
-                android.net.Uri url = request.getUrl();
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri url = request.getUrl();
                 return handleNavigation(view, url, request.isForMainFrame());
             }
 
@@ -108,20 +110,17 @@ public class LoginActivity extends Activity {
     static boolean isShanbayNavigation(android.net.Uri url) {
         String host = url.getHost();
         if (host == null) return false;
-        host = host.toLowerCase(java.util.Locale.ROOT);
-        return "https".equalsIgnoreCase(url.getScheme())
-                && url.getUserInfo() == null && (url.getPort() == -1 || url.getPort() == 443)
+        host = host.toLowerCase(Locale.ROOT);
+        return NetSupport.isHttps(url.getScheme(), url.getUserInfo()) && NetSupport.isDefaultHttpsPort(url.getPort())
                 && (host.equals("shanbay.com") || host.endsWith(".shanbay.com"));
     }
 
     static boolean isLoginNavigation(Uri url) {
         if (isShanbayNavigation(url)) return true;
         String host = url.getHost();
-        return "https".equalsIgnoreCase(url.getScheme()) && url.getUserInfo() == null
-                && (url.getPort() == -1 || url.getPort() == 443) && host != null
-                && (host.equalsIgnoreCase("open.weixin.qq.com")
-                    || host.equalsIgnoreCase("long.open.weixin.qq.com")
-                    || host.equalsIgnoreCase("mp.weixin.qq.com"));
+        return NetSupport.isHttps(url.getScheme(), url.getUserInfo()) && NetSupport.isDefaultHttpsPort(url.getPort())
+                && host != null && (host.equalsIgnoreCase("open.weixin.qq.com")
+                    || host.equalsIgnoreCase("long.open.weixin.qq.com") || host.equalsIgnoreCase("mp.weixin.qq.com"));
     }
 
     /** Discard intent extras/components; the only external destination is WeChat itself. */
@@ -198,7 +197,8 @@ public class LoginActivity extends Activity {
 
     private String mergedCookies() {
         CookieManager cookies = CookieManager.getInstance();
-        StringBuilder merged = new StringBuilder();
+        Set<String> pieces = new LinkedHashSet<>();
+        Set<String> names = new LinkedHashSet<>();
         for (String host : COOKIE_HOSTS) {
             String jar = cookies.getCookie(host);
             if (jar == null || jar.isEmpty()) continue;
@@ -206,36 +206,26 @@ public class LoginActivity extends Activity {
                 String piece = part.trim();
                 if (piece.isEmpty()) continue;
                 String name = piece.split("=", 2)[0];
-                boolean duplicate = false;
-                for (String existing : merged.toString().split(";")) {
-                    if (existing.trim().startsWith(name + "=")) {
-                        duplicate = true;
-                        break;
-                    }
-                }
-                if (duplicate) continue;
-                if (merged.length() > 0) merged.append("; ");
-                merged.append(piece);
+                if (names.add(name)) pieces.add(piece);
             }
         }
-        return merged.toString();
+        return String.join("; ", pieces);
     }
 
     private boolean authenticates(String cookie) {
-        HttpURLConnection connection = null;
+        HttpURLConnection connection;
         try {
-            connection = (HttpURLConnection) new URL("https://apiv3.shanbay.com/bayuser/user").openConnection();
-            connection.setRequestProperty("Cookie", cookie);
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("User-Agent", "Mozilla/5.0");
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(8000);
-            connection.setReadTimeout(8000);
+            connection = NetSupport.open("https://apiv3.shanbay.com/bayuser/user", "GET", 8000, 8000,
+                    NetSupport.headers("Cookie", cookie, "Accept", "application/json", "User-Agent", "Mozilla/5.0"));
+        } catch (Exception error) {
+            return false;
+        }
+        try {
             return connection.getResponseCode() == 200;
         } catch (Exception error) {
             return false;
         } finally {
-            if (connection != null) connection.disconnect();
+            NetSupport.disconnect(connection);
         }
     }
 

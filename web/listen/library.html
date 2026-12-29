@@ -129,7 +129,7 @@ function writeJ(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 function key(x){return x.getFullYear()+"-"+String(x.getMonth()+1).padStart(2,"0")+"-"+String(x.getDate()).padStart(2,"0");}
 function mins(sec){return Math.round((sec||0)/60);}
 function cover(l,big){var t=(l.podcast||l.title||"?").trim().charAt(0).toUpperCase();
-  return '<div class="cover">'+(l.image?'<img src="'+esc(l.image)+'" alt="" onerror="this.remove()">':'')+'<span>'+esc(t)+'</span></div>';}
+  return '<div class="cover">'+(l.image?'<img src="'+esc(l.image)+'" alt="" loading="lazy" decoding="async" onerror="this.remove()">':'')+'<span>'+esc(t)+'</span></div>';}
 function prog(l){var st=readJ("cherina-lesson:"+l.id,{}),steps=st.steps||{},d=0;for(var k in steps)if(steps[k]>=4)d++;
   var next=1;for(var n=1;n<=l.segments;n++){if((steps[n]||0)<4){next=n;break;}next=n;}return {done:Math.min(d,l.segments),next:next,touched:!!st.steps};}
 

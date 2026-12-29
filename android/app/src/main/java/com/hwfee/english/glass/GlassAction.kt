@@ -12,7 +12,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -58,9 +60,10 @@ private val refreshIcon: ImageVector by lazy {
 
 /** Native actions share the tab bar's clock, including interrupted transitions. */
 @Composable
-fun GlassAction(collapse: Float) {
+fun GlassAction(collapse: () -> Float) {
+    val collapsed by remember(collapse) { derivedStateOf { collapse() >= 0.999f } }
     val tab = GlassState.selected.intValue
-    if (tab > 1 || collapse >= 1f) return
+    if (tab > 1 || collapsed) return
     val refresh = tab == 1
     val busy = if (refresh) GlassState.refreshBusy.value else GlassState.importBusy.value
     val dark = GlassState.isDark.value
@@ -68,33 +71,35 @@ fun GlassAction(collapse: Float) {
         if (dark) Color(0xFF2997FF) else Color(0xFF0071E3)
     } else if (dark) Color(0xFFF5F5F7) else Color(0xFF1D1D1F)
     val label = if (refresh) "刷新今天的一篇" else "导入课程"
-    val rotation = if (busy && refresh) {
+    val rotationState = if (busy && refresh) {
         val transition = rememberInfiniteTransition(label = "refresh")
-        val angle by transition.animateFloat(0f, 360f,
+        transition.animateFloat(0f, 360f,
             infiniteRepeatable(tween(1000, easing = LinearEasing), RepeatMode.Restart), label = "spin")
-        angle
-    } else 0f
+    } else null
     Box(Modifier.fillMaxWidth().padding(top = 10.dp, end = 12.dp), contentAlignment = Alignment.TopEnd) {
         // GlassSurface inside GlasmioIconButton owns clickable(role = Button) without
         // onClickLabel, so expose the accessible label on a merged parent node.
         Box(
             Modifier.size(44.dp)
                 .graphicsLayer {
-                    translationY = -66.dp.toPx() * collapse
-                    alpha = 1f - collapse
+                    val c = collapse()
+                    translationY = -66.dp.toPx() * c
+                    alpha = 1f - c
                 }
                 .semantics(mergeDescendants = true) { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
             GlasmioIconButton(
-                onClick = { GlassState.plugin?.onAction() },
+                onClick = { if (collapse() < 0.01f) GlassState.plugin?.onAction() },
                 backdrop = io.github.neoruaa.glasmio.glass.LocalGlassBackdrop.current,
-                enabled = !busy && !GlassState.hidden.value,
+                enabled = !busy,
                 size = 44.dp,
             ) {
                 Image(if (refresh) refreshIcon else importIcon,
                     contentDescription = null,
-                    modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = rotation },
+                    modifier = Modifier.size(21.dp).graphicsLayer {
+                        rotationZ = rotationState?.value ?: 0f
+                    },
                     colorFilter = ColorFilter.tint(color))
             }
         }

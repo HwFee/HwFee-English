@@ -2,6 +2,18 @@
 
 版本演进、关键架构调整、安全加固与已记录的自动化/联调验证摘要。所有条目由早期评审与验收记录汇总而来。
 
+## v1.0.18（2026-12-29，`versionCode 19`）
+
+- **手机系统字体选择与移除内置字体包体**：移除所有内置字体文件（`web/fonts/*.woff2`、`android/app/src/main/res/font/noto_sans_sc*.ttf` 等及生成脚本），新增 `SystemFontsCatalog.java` 枚举设备系统字体并通过不透明白名单 ID `/system-font/<id>` 供给 WebView；设置页新增「应用字体」选择器，启动首帧同步应用所选字体避免跳变；通用预设字体走 O(1) 快速路径并缓存 `Typeface` / `FontFamily`。
+- **包体深度瘦身（较 v1.0.17 缩减约 85.1%）**：排除 Glasmio 未使用的传递依赖 `material-icons-extended`（34 MB AAR）与 `reorderable`（`hwfeeIconResolver` 回退改为 Phosphor 图标），启用 `packaging.dex.useLegacyPackaging = true`、`android.enableR8.fullMode = true`、`resourceConfigurations += ['zh', 'zh-rCN', 'en']`，排除未使用的 `libglasmio_liquid_menu_sdf.so` 与 `player.template.html`，覆盖未使用的 `glasmio_tapback_*.webp`，并去除重复许可证文本副本与 Release `Log.v/d/i`。签名 Release APK 降至 `2,003,941` 字节（1.911 MiB，对比 v1.0.17 的 `13,446,711` 字节缩小 **6.71x**）。
+- **原生与 Web 性能深度优化（实测热路径与启动加速）**：
+  - `UsageStore` 改为内存聚合 + 批处理单事务刷盘（1,000 次 `reuse` `76.219 ms → 0.606 ms`，**125.8x**）；`LlmCache` / `LlmRepository` 批量化 `IN (...)` 查询（200 句缓存预译 `41.267 ms → 3.161 ms`，**13.1x**）；`Vault` 增加进程内 Keystore 解密缓存（不缓存瞬时异常）；`ShanbayClient` / `LlmClient` 启用 gzip 并统一通过 `IoSupport` / `NetSupport` 安全关闭流。
+  - `LessonServer` 增加有界 LRU HTML 注入缓存与代际失效校验、`LessonStore` 缓存库索引 JSON 与线性扫描 `stripDataUrls`（`51.182 ms → 0.190 ms`，**269.5x**）、`LessonArchive` 增大流缓冲并跳过无点号路径的冗余 `getCanonicalFile()`、`LessonWebViewClient` 增加 4 MiB 同源静态资源内存缓存。
+  - 精听/精读/壳层前端全面记忆化与去冗余写入（未变曲库更新 `14.5 ms / 500 parses → 0.6 ms / 0 parses`；精读未变高亮 0 次 DOM toggle/normalize；`pushTabBarState` / `applyNativeMetrics` / `showTab` 去重；`readFrame` 懒加载预热；60 次 tab 切换 `LayoutCount 120 → 4`）。
+  - 模拟器 `-gpu guest` 冷启动 `am start -W TotalTime`（5 轮均值）：`3,824.6 ms → 2,071.0 ms`（**-45.9%**）。
+- **液态玻璃稳定度修复与代码去重**：修复 `GlassToast` / `GlassReaderChrome` 的 `derivedStateOf` 陈旧闭包、`GlassHost` 同帧 `hidden` 往返翻转 `hiddenSeq` 防挂起、`GlassAction` / `GlassMiniPlayer` 全收起态卸载语义节点、`GlassMiniPlayer` 进度 tick 零重组、`LessonStore` 缓存数组排序错位、`LessonRequestSupport` 原子 `RootPair`、`NativeAudioEngine` seek 后 ticker 刷新、`bridge.mjs` / `library-shim.js` / `reading-state.mjs` 缓存边界；合并 `library-v3.css` 单一源、`web/read/lib.mjs` 公共工具、`MediaArtwork.loadLocal`、`phosphor()` 图标构建器、`shell.js` 通用 `createListbox()` 及清理 `shell.css` 死选择器（生产代码较上轮快照净减 474 LOC）。
+- **验证**：`npm run test:web` **325/325** 通过；Android 本地单测 **306** 项（302 通过、4 项 Windows 符号链接跳过、0 失败）；`npm run lint:android`（0 错误）、`npm run assets:check`、`npm run check:docs` 均通过；签名 Release APK 体积 `2,003,941` 字节（SHA-256 `90dc57ac81381987526f55288fc1a237919097a7111664c49f2bb9f5dd615f9b`，V2 签名证书 SHA-256 与基线一致 `ab63a748ce01b01e3e20e6f4a56abf1ab1bd4944855900aa0c53d853a17eb58c`）；模拟器 `HwFeeEmuBench` 已实证迷你播放器语义节点/渲染与冷启动首帧「阅读」页直出。真机 GPU `gfxinfo` 帧率及 39 课导入/MediaCodec 设备端测试留待真机通过应用内更新（`1.0.17 → 1.0.18`）验收。
+
 ## v1.0.17（2026-12-28，`versionCode 18`）
 
 - **冷启动启动屏与 Tab 连续性**：`MainActivity` 接入 `SplashScreen.setKeepOnScreenCondition`（1,200 ms 超时兜底），等待首帧稳定后再撤掉启动屏；`GlassState` 持久化并恢复上次停留的 `listen` / `read` 标签（忽略 `settings`），并新增 `TabBar.markReady()` 与外壳 `hwfeeListenReady` / `hwfeeReadReady`、metrics、外观协同握手（700 ms 兜底，双 rAF 释放）。外壳 `<head>` 同步标记 `hwfee-native-chrome` 与 `data-boot-tab`，并在扇贝登录/保存 Cookie/断开连接时一并清理阅读会话缓存。

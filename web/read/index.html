@@ -7,20 +7,47 @@
 <meta name="theme-color" content="#F5F5F7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-<link rel="preload" href="../fonts/NotoSansSC.woff2" as="font" type="font/woff2" crossorigin>
 <script>
 (function () {
   try {
-    var topRoot = window.top && window.top.document && window.top.document.documentElement;
-    if (!topRoot) return;
     var root = document.documentElement;
-    if (topRoot.classList.contains('hwfee-native-chrome')) root.classList.add('hwfee-native-chrome');
-    var scheme = topRoot.style.colorScheme;
-    if (scheme) root.style.colorScheme = scheme;
-    ['--island-reserve', '--hwfee-nav-inset'].forEach(function (name) {
-      var val = topRoot.style.getPropertyValue(name);
-      if (val) root.style.setProperty(name, val);
-    });
+    var topRoot = window.top && window.top.document && window.top.document.documentElement;
+    if (topRoot) {
+      if (topRoot.classList.contains('hwfee-native-chrome')) root.classList.add('hwfee-native-chrome');
+      var scheme = topRoot.style.colorScheme;
+      if (scheme) root.style.colorScheme = scheme;
+      ['--island-reserve', '--hwfee-nav-inset', '--hwfee-font-ui', '--hwfee-font-serif'].forEach(function (name) {
+        var val = topRoot.style.getPropertyValue(name);
+        if (val) root.style.setProperty(name, val);
+      });
+      var topStyle = window.top.document.getElementById('hwfee-custom-font');
+      if (topStyle && topStyle.textContent) {
+        var st = document.createElement('style');
+        st.id = 'hwfee-custom-font';
+        st.textContent = topStyle.textContent;
+        document.head.appendChild(st);
+        return;
+      }
+    }
+    var raw = localStorage.getItem('hwfee:font');
+    if (!raw) return;
+    var f = JSON.parse(raw);
+    if (!f || !f.id || f.id === 'system') return;
+    if (f.kind === 'file' && f.url) {
+      var esc = String(f.localName || '').replace(/['"\\]/g, '');
+      var u = String(f.url).replace(/['"\\)]/g, '');
+      var style = document.createElement('style');
+      style.id = 'hwfee-custom-font';
+      style.textContent = "@font-face{font-family:'HwFeeSystemFont';src:" + (esc ? "local('" + esc + "')," : "") + "url('" + u + "');font-display:block;}";
+      document.head.appendChild(style);
+      var stack = "'HwFeeSystemFont'," + (esc ? '"' + esc + '",' : "") + "system-ui,-apple-system,sans-serif";
+      root.style.setProperty('--hwfee-font-ui', stack);
+      root.style.setProperty('--hwfee-font-serif', stack);
+    } else if (f.cssFamily) {
+      var ui = f.cssFamily + ',system-ui,-apple-system,sans-serif';
+      root.style.setProperty('--hwfee-font-ui', ui);
+      root.style.setProperty('--hwfee-font-serif', f.id === 'serif' ? 'serif' : (f.cssFamily + ',Georgia,serif'));
+    }
   } catch (e) {}
 })();
 </script>

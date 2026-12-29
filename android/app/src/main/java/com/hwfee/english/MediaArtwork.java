@@ -5,40 +5,49 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.Arrays;
 
 /** Bounded album-art loading, with a small disk cache for offline playback. */
-final class MediaArtwork {
+public final class MediaArtwork {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final int MAX_EDGE = 512;
+
+    /** Decodes a local lesson cover URI only (no network); returns null on any invalid or oversized input. */
+    public static Bitmap loadLocal(Context context, String source) {
+        if (source == null || source.trim().isEmpty()) return null;
+        Uri uri = Uri.parse(source);
+        if (uri.getUserInfo() != null) return null;
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null) {
+            if (host != null && !host.isEmpty()) return null;
+        } else if (!"https".equalsIgnoreCase(scheme) || !"localhost".equalsIgnoreCase(host)) {
+            return null;
+        }
+        try {
+            return loadLocalUri(context, uri);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
 
     static Bitmap load(Context context, String source) throws Exception {
         if (source == null || source.isEmpty()) return null;
         Uri uri = Uri.parse(source);
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null) return null;
         if ("localhost".equalsIgnoreCase(uri.getHost())) {
-            String path = uri.getPath();
-            if (path == null || !path.startsWith("/lessons/")) return null;
-            File file = LessonRequestSupport.resolveLessonFile(new File(context.getFilesDir(), "lessons"),
-                    path.substring("/lessons/".length()));
-            if (file == null || !file.isFile() || file.length() > MAX_BYTES) return null;
-            try (InputStream in = new FileInputStream(file)) { return decode(read(in)); }
+            return loadLocalUri(context, uri);
         }
         File cache = new File(context.getCacheDir(), "media-artwork");
         if (!cache.isDirectory()) cache.mkdirs();
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(source.getBytes(StandardCharsets.UTF_8));
-        StringBuilder key = new StringBuilder();
-        for (byte b : digest) key.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xff));
-        File cached = new File(cache, key + ".jpg");
+        String hex = IoSupport.sha256Hex(source);
+        File cached = new File(cache, hex + ".jpg");
         if (cached.isFile()) {
             try (InputStream in = new FileInputStream(cached)) {
                 Bitmap image = decode(read(in));
@@ -67,15 +76,21 @@ final class MediaArtwork {
         return image;
     }
 
+    private static Bitmap loadLocalUri(Context context, Uri uri) throws Exception {
+        String path = uri.getPath();
+        if (path == null || !path.startsWith("/lessons/")) return null;
+        File file = LessonRequestSupport.resolveLessonFile(new File(context.getFilesDir(), "lessons"),
+                path.substring("/lessons/".length()));
+        if (file == null || !file.isFile() || file.length() > MAX_BYTES) return null;
+        try (InputStream in = new FileInputStream(file)) { return decode(read(in)); }
+    }
+
     private static byte[] read(InputStream in) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        int size;
-        while ((size = in.read(buffer)) >= 0) {
-            if (out.size() + size > MAX_BYTES) return new byte[0];
-            out.write(buffer, 0, size);
+        try {
+            return IoSupport.readBounded(in, MAX_BYTES);
+        } catch (IoSupport.SizeLimitExceededException oversized) {
+            return new byte[0];
         }
-        return out.toByteArray();
     }
 
     private static Bitmap decode(byte[] bytes) {

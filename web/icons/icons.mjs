@@ -56,6 +56,7 @@ export function hydrateIcons(root = document) {
 
 /** Swaps an already-hydrated icon to another glyph. */
 export function setIcon(el, name) {
+  if (el.dataset.icon === name && el.childElementCount > 0) return el;
   el.dataset.icon = name;
   fill(el, name);
 }

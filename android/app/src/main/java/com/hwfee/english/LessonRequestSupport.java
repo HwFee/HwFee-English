@@ -4,26 +4,70 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** Filesystem and protocol helpers for the local lesson server. */
 final class LessonRequestSupport {
     private LessonRequestSupport() {}
 
+    private static final class RootPair {
+        final File input;
+        final File canonical;
+
+        RootPair(File input, File canonical) {
+            this.input = input;
+            this.canonical = canonical;
+        }
+    }
+
+    private static volatile RootPair cachedRoot;
+    private static final int MAX_RESOLVED_PATHS = 512;
+    private static final Map<String, File> RESOLVED_PATHS = new LinkedHashMap<>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, File> eldest) {
+            return size() > MAX_RESOLVED_PATHS;
+        }
+    };
+
     /** Resolves a decoded URL path beneath root, preserving literal plus and percent characters. */
     static File resolveLessonFile(File root, String relativePath) {
         if (root == null || relativePath == null || relativePath.isEmpty()) return null;
         try {
-            File canonicalRoot = root.getCanonicalFile();
+            RootPair pair = cachedRoot;
+            File canonicalRoot;
+            if (pair != null && (root == pair.input || root.equals(pair.input))) {
+                canonicalRoot = pair.canonical;
+            } else {
+                canonicalRoot = root.getCanonicalFile();
+                cachedRoot = new RootPair(root, canonicalRoot);
+            }
+            String rootPath = canonicalRoot.getPath();
+            String key = rootPath.length() + ":" + rootPath + relativePath;
+            synchronized (RESOLVED_PATHS) {
+                File cached = RESOLVED_PATHS.get(key);
+                // Re-verify cached targets so a file replaced by a directory (or deleted) is not pinned.
+                if (cached != null && cached.isFile()) return cached;
+                if (cached != null) RESOLVED_PATHS.remove(key);
+            }
             File canonicalFile = new File(canonicalRoot, relativePath).getCanonicalFile();
             if (canonicalFile.isDirectory()) {
                 canonicalFile = new File(canonicalFile, "player.html").getCanonicalFile();
             }
-            String rootPath = canonicalRoot.getPath();
             String filePath = canonicalFile.getPath();
-            if (!filePath.startsWith(rootPath + File.separator)) return null;
+            if (!filePath.startsWith(rootPath + File.separator) || !canonicalFile.isFile()) return null;
+            // Never cache 404 probes or directories: only regular files that exist right now.
+            synchronized (RESOLVED_PATHS) {
+                RESOLVED_PATHS.put(key, canonicalFile);
+            }
             return canonicalFile;
         } catch (IOException error) {
             return null;
+        }
+    }
+
+    static void invalidateResolvedPaths() {
+        synchronized (RESOLVED_PATHS) {
+            RESOLVED_PATHS.clear();
         }
     }
 

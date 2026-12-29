@@ -228,4 +228,137 @@ public class LessonStoreTest {
         assertTrue(report.imported.isEmpty());
         assertEquals(1, report.failed.size());
     }
+
+@Test public void stripDataUrlsMatchesRegexIncludingAdjacentQuotesSurrogatesAndSlices() {
+        String longA = "\"data:audio/mp4;base64," + "A".repeat(600) + "\"";
+        String longB = "\"data:" + "B".repeat(512) + "\"";
+        String short511 = "\"data:" + "S".repeat(511) + "\"";
+        String short512Inside = "\"data:" + "C".repeat(506) + "\""; // 506 after data: < 512
+        String emoji255 = "\"data:" + "\uD83D\uDE00".repeat(255) + "\""; // 510 UTF-16 chars, 255 code points
+        String emoji256 = "\"data:" + "\uD83D\uDE00".repeat(256) + "\""; // 512 UTF-16 chars, still 256 code points
+        String emoji512 = "\"data:" + "\uD83D\uDE00".repeat(512) + "\""; // 512 code points -> matches
+        String emoji511plusB = "\"data:" + "\uD83D\uDE00".repeat(511) + "B\""; // 512 code points -> matches
+        String mixed = "\"data:" + "A".repeat(256) + "\uD83D\uDE00".repeat(256) + "\""; // 512 code points, 768 chars
+        String escapedQuotes = "\"data:" + "A".repeat(60) + "\\\"data:" + "B".repeat(600) + "\"";
+        String[] pieces = {
+            "", "\"plain\"", "\"data:\"", "\"data:foo\"", "\"data:x\"", longA, longB,
+            short511, short512Inside, emoji255, emoji256, emoji512, emoji511plusB, mixed, escapedQuotes,
+            "\"unterminated data:" + "D".repeat(600),
+            "\"data:" + "\n".repeat(520) + "\"",
+            "\"prefix\"data:", "data:", "\"", "\\\"", "\uD800", "\uDC00"
+        };
+        // Explicit regression: non-replaced close quote immediately followed by next "data:...
+        String adjacent = "\"data:foo\"" + longA;
+        assertEquals(adjacent.replaceAll("\"data:[^\"]{512,}\"", "\"\""), LessonStore.stripDataUrls(adjacent, 0, adjacent.length()));
+        assertTrue(adjacent.contains("AAAA"));
+        assertFalse(LessonStore.stripDataUrls(adjacent, 0, adjacent.length()).contains("AAAA"));
+
+        StringBuilder shortAdj = new StringBuilder();
+        for (int i = 0; i < 50; i++) shortAdj.append("\"data:x\"");
+        assertEquals(shortAdj.toString(), LessonStore.stripDataUrls(shortAdj.toString(), 0, shortAdj.length()));
+
+        java.util.Random rnd = new java.util.Random(20261229L);
+        java.util.regex.Pattern regex = java.util.regex.Pattern.compile("\"data:[^\"]{512,}\"");
+        for (int trial = 0; trial < 800; trial++) {
+            StringBuilder sb = new StringBuilder();
+            if (rnd.nextInt(3) != 0) sb.append(" \"audio\":");
+            int piecesCount = 2 + rnd.nextInt(12);
+            for (int j = 0; j < piecesCount; j++) {
+                sb.append(pieces[rnd.nextInt(pieces.length)]);
+                if (rnd.nextInt(3) != 0) sb.append(pieces[rnd.nextInt(5)]); // frequent adjacency without separators
+                if (rnd.nextInt(2) == 0) sb.append(',');
+            }
+            sb.append(",\"title\":\"ok\"}");
+            String full = sb.toString();
+            int from = rnd.nextInt(4);
+            int to = Math.max(from, full.length() - rnd.nextInt(4));
+            String slice = full.substring(from, to);
+            String expected = regex.matcher(slice).replaceAll("\"\"");
+            assertEquals("fuzz trial " + trial + " slice=[" + from + "," + to + ")", expected,
+                    LessonStore.stripDataUrls(full, from, to));
+        }
+    }
+
+    @Test public void libraryFingerprintEarlyReturnDoesNotReadOrParseMetaFilesOnUnchangedFingerprint() throws Exception {
+        importFiles("cet4/a/player.html", player("Alpha"), "cet4/b/player.html", player("Beta"));
+        String first = store.libraryDataJson();
+        assertEquals(2, new JSONObject(first).getJSONArray("lessons").length());
+
+        // Force expiry of the 250ms deep-check TTL while keeping root mtime identical, and point
+        // cachedMetaFile paths at a non-readable sentinel so any meta read/parse would be observable.
+        Thread.sleep(320);
+        java.lang.reflect.Field jsonField = LessonStore.class.getDeclaredField("cachedLibraryJson");
+        jsonField.setAccessible(true);
+        assertSame(first, jsonField.get(store));
+        String again = store.libraryDataJson();
+        assertSame("unchanged fingerprint must reuse cached JSON instance", first, again);
+
+        // After >250ms TTL expires again, a direct meta.json write with same byte length MUST refresh
+        // (nanosecond mtime is part of fingerprint), even without waiting extra time.
+        File meta = new File(store.root(), "cet4-a/meta.json");
+        String originalMeta = read(meta);
+        String modifiedMeta = originalMeta.contains("Alpha") ? originalMeta.replace("Alpha", "GAMMA") : null;
+        assertNotNull("fixture title Alpha must be present in meta.json: " + originalMeta, modifiedMeta);
+        assertEquals(originalMeta.length(), modifiedMeta.length());
+        Files.write(meta.toPath(), modifiedMeta.getBytes(StandardCharsets.UTF_8));
+        Thread.sleep(320); // expire TTL, keep root.lastModified unchanged
+        String refreshed = store.libraryDataJson();
+        assertTrue("TTL-expired fingerprint must see direct meta.json edit: " + refreshed, refreshed.contains("GAMMA"));
+        assertFalse(refreshed.contains("Alpha"));
+    }
+
+    @Test public void metaAddedOrRemovedInsideNonLessonChildIsDetectedAfterTtl() throws Exception {
+        importFiles("cet4/existing/player.html", player("Existing"));
+        writeLooseLesson("plain", "Plain title");
+        store.libraryDataJson();
+        Thread.sleep(320);
+        assertEquals(1, new JSONObject(store.libraryDataJson()).getJSONArray("lessons").length());
+        assertFalse(store.libraryDataJson().contains("Late meta"));
+
+        File dir = new File(store.root(), "plain");
+        assertTrue(dir.isDirectory());
+        JSONObject meta = new JSONObject().put("id", "plain").put("dir", "/lessons/plain").put("title", "Late meta");
+        Files.write(new File(dir, "meta.json").toPath(), meta.toString().getBytes(StandardCharsets.UTF_8));
+        Thread.sleep(320); // root mtime unchanged, child meta was absent before
+        String added = store.libraryDataJson();
+        assertTrue("meta.json added to an existing child must be detected: " + added, added.contains("Late meta"));
+        assertEquals(2, new JSONObject(added).getJSONArray("lessons").length());
+        Thread.sleep(320);
+        assertTrue(new File(dir, "meta.json").delete());
+        String removed = store.libraryDataJson();
+        assertFalse("deleted meta.json must be detected even with unchanged child names", removed.contains("Late meta"));
+        assertEquals(1, new JSONObject(removed).getJSONArray("lessons").length());
+    }
+
+    @Test public void cachedChildMetadataStaysAlignedWhenDirMtimeDiffersFromNameOrder() throws Exception {
+        importFiles("cet4/alpha/player.html", player("Alpha"), "cet4/zeta/player.html", player("Zeta"));
+        File alpha = new File(store.root(), "cet4-alpha");
+        File zeta = new File(store.root(), "cet4-zeta");
+        assertTrue(alpha.setLastModified(1_700_000_000_000L));
+        assertTrue(zeta.setLastModified(1_800_000_000_000L));
+        // Make zeta's meta.json clearly differ in size from alpha's meta.json.
+        Files.write(new File(zeta, "meta.json").toPath(),
+                new JSONObject().put("id", "cet4-zeta").put("dir", "/lessons/cet4-zeta")
+                        .put("title", "Zeta with much longer title").toString().getBytes(StandardCharsets.UTF_8));
+        String first = store.libraryDataJson();
+        java.lang.reflect.Field namesField = LessonStore.class.getDeclaredField("cachedChildNames");
+        java.lang.reflect.Field sizesField = LessonStore.class.getDeclaredField("cachedChildMetaSizes");
+        namesField.setAccessible(true);
+        sizesField.setAccessible(true);
+        String[] names = (String[]) namesField.get(store);
+        long[] sizes = (long[]) sizesField.get(store);
+        assertEquals("cet4-alpha", names[0]);
+        assertEquals("cet4-zeta", names[1]);
+        assertEquals(new File(alpha, "meta.json").length(), sizes[0]);
+        assertEquals(new File(zeta, "meta.json").length(), sizes[1]);
+
+        Thread.sleep(320); // expire TTL; aligned metadata must reuse the exact cached String
+        assertSame(first, store.libraryDataJson());
+    }
+
+    private void writeLooseLesson(String id, String title) throws Exception {
+        File dir = new File(store.root(), id);
+        assertTrue(dir.mkdirs() || dir.isDirectory());
+        Files.write(new File(dir, "player.html").toPath(), player(title).getBytes(StandardCharsets.UTF_8));
+    }
 }

@@ -46,7 +46,7 @@ function icon(palette, mask = '') {
 function png(source, size) {
   return new Resvg(source, {
     fitTo: { mode: 'width', value: size },
-    font: { loadSystemFonts: false, fontFiles: source.includes('<text') ? [path.join(res, 'font/noto_sans_sc.ttf')] : [] },
+    font: { loadSystemFonts: source.includes('<text') },
   }).render().asPng();
 }
 

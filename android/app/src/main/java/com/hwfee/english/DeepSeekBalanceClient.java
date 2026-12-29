@@ -3,31 +3,25 @@ package com.hwfee.english;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Fixed-origin account read, independent of the sentence cache and token-usage ledger. */
 final class DeepSeekBalanceClient {
     static final int MAX_BYTES = 64 * 1024;
     static final long CACHE_MS = 60000;
-    private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "deepseek-balance-deadline"); thread.setDaemon(true); return thread;
-    });
+    private static final String INVALID_MESSAGE = "DeepSeek 余额数据格式无效，请重试";
+    private static final String TIMEOUT_MESSAGE = "DeepSeek 余额查询超时，请重试";
     private final String origin;
     private final int connectTimeout, readTimeout, totalTimeout;
     interface Clock { long now(); }
@@ -80,8 +74,7 @@ final class DeepSeekBalanceClient {
         synchronized (this) {
             long age = cached == null ? -1 : clock.now() - cached.observedAt;
             if (!forceRefresh && cached != null && scope.equals(cachedScope) && age >= 0 && age < CACHE_MS) {
-                try { return cached.reply(true); }
-                catch (JSONException invalid) { throw new Failure("INVALID_RESPONSE", "DeepSeek 余额数据格式无效，请重试"); }
+                return reply(cached, true);
             }
             work = inFlight.get(scope);
             if (work == null) {
@@ -97,16 +90,20 @@ final class DeepSeekBalanceClient {
             }
         }
         if (owner) work.run();
-        try { return work.get().reply(false); }
+        try { return reply(work.get(), false); }
         catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt(); throw new Failure("CANCELLED", "余额查询已取消");
         } catch (ExecutionException error) {
             if (error.getCause() instanceof Failure) throw (Failure) error.getCause();
             throw new Failure("NETWORK_ERROR", "无法查询 DeepSeek 余额，请稍后重试");
-        } catch (JSONException invalid) { throw new Failure("INVALID_RESPONSE", "DeepSeek 余额数据格式无效，请重试"); }
-        finally {
+        } finally {
             if (owner) synchronized (this) { if (inFlight.get(scope) == work) inFlight.remove(scope); }
         }
+    }
+
+    private static JSONObject reply(Snapshot snapshot, boolean fromCache) throws Failure {
+        try { return snapshot.reply(fromCache); }
+        catch (JSONException invalid) { throw new Failure("INVALID_RESPONSE", INVALID_MESSAGE); }
     }
 
     private Snapshot fetch(String key) throws Failure {
@@ -114,44 +111,46 @@ final class DeepSeekBalanceClient {
         ScheduledFuture<?> deadline = null;
         AtomicBoolean expired = new AtomicBoolean();
         try {
-            connection = (HttpURLConnection) new URL(origin + "/user/balance").openConnection();
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(connectTimeout); connection.setReadTimeout(readTimeout);
-            connection.setInstanceFollowRedirects(false); connection.setUseCaches(false);
-            connection.setRequestProperty("Authorization", "Bearer " + key);
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            final HttpURLConnection running = connection;
-            deadline = DEADLINES.schedule(() -> { expired.set(true); running.disconnect(); }, totalTimeout, TimeUnit.MILLISECONDS);
+            connection = NetSupport.open(origin + "/user/balance", "GET", connectTimeout, readTimeout,
+                    NetSupport.headers("Authorization", "Bearer " + key, "Accept", "application/json",
+                            "Accept-Encoding", "identity"), false);
+            deadline = NetSupport.startDeadline(connection, expired, totalTimeout);
             int status = connection.getResponseCode();
-            if (status == 401) throw new Failure("UNAUTHORIZED", "DeepSeek 密钥无效或已失效，请在设置中更新");
-            if (status == 403) throw new Failure("FORBIDDEN", "DeepSeek 当前密钥无权查询余额");
-            if (status == 429) throw new Failure("RATE_LIMITED", "余额查询过于频繁，请稍后重试");
-            if (status >= 300 && status < 400) throw new Failure("REDIRECT_REFUSED", "DeepSeek 余额接口发生重定向，请稍后重试");
-            if (status < 200 || status >= 300) throw new Failure("HTTP_ERROR", "DeepSeek 余额接口暂不可用（HTTP " + status + "）");
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
-            try (InputStream input = connection.getInputStream()) {
-                byte[] chunk = new byte[4096];
-                int count;
-                while ((count = input.read(chunk)) != -1) {
-                    if (expired.get()) throw new Failure("TIMEOUT", "DeepSeek 余额查询超时，请重试");
-                    if (count > MAX_BYTES - body.size()) throw new Failure("INVALID_RESPONSE", "DeepSeek 余额数据过大，请稍后重试");
-                    body.write(chunk, 0, count);
-                }
+            NetSupport.closeErrorStreamIfNonOk(connection, status);
+            if (status == 401) throw failure("UNAUTHORIZED", "DeepSeek 密钥无效或已失效，请在设置中更新");
+            if (status == 403) throw failure("FORBIDDEN", "DeepSeek 当前密钥无权查询余额");
+            if (status == 429) throw failure("RATE_LIMITED", "余额查询过于频繁，请稍后重试");
+            if (status >= 300 && status < 400) {
+                throw failure("REDIRECT_REFUSED", "DeepSeek 余额接口发生重定向，请稍后重试");
             }
-            if (expired.get()) throw new Failure("TIMEOUT", "DeepSeek 余额查询超时，请重试");
-            return new Snapshot(parse(new String(body.toByteArray(), StandardCharsets.UTF_8)), clock.now());
+            if (status < 200 || status >= 300) {
+                throw failure("HTTP_ERROR", "DeepSeek 余额接口暂不可用（HTTP " + status + "）");
+            }
+            byte[] body;
+            try (InputStream input = connection.getInputStream()) {
+                body = IoSupport.readBounded(input, MAX_BYTES);
+            } catch (IoSupport.SizeLimitExceededException tooLarge) {
+                throw failure("INVALID_RESPONSE", "DeepSeek 余额数据过大，请稍后重试");
+            }
+            if (expired.get()) throw failure("TIMEOUT", TIMEOUT_MESSAGE);
+            return new Snapshot(parse(new String(body, StandardCharsets.UTF_8)), clock.now());
         } catch (Failure error) {
-            if (expired.get()) throw new Failure("TIMEOUT", "DeepSeek 余额查询超时，请重试");
+            if (expired.get()) throw failure("TIMEOUT", TIMEOUT_MESSAGE);
             throw error;
-        } catch (SocketTimeoutException timeout) { throw new Failure("TIMEOUT", "DeepSeek 余额查询超时，请重试"); }
-        catch (IOException | RuntimeException error) {
-            if (expired.get()) throw new Failure("TIMEOUT", "DeepSeek 余额查询超时，请重试");
-            throw new Failure("NETWORK_ERROR", "无法连接 DeepSeek 余额接口，请检查网络");
-        } finally {
-            if (deadline != null) deadline.cancel(false);
-            if (connection != null) try { connection.disconnect(); } catch (RuntimeException ignored) { /* Already disconnected. */ }
+        } catch (SocketTimeoutException timeout) {
+            throw failure("TIMEOUT", TIMEOUT_MESSAGE);
         }
+        catch (IOException | RuntimeException error) {
+            if (expired.get()) throw failure("TIMEOUT", TIMEOUT_MESSAGE);
+            throw failure("NETWORK_ERROR", "无法连接 DeepSeek 余额接口，请检查网络");
+        } finally {
+            NetSupport.cancelDeadline(deadline);
+            NetSupport.disconnect(connection);
+        }
+    }
+
+    private static Failure failure(String code, String message) {
+        return new Failure(code, message);
     }
 
     static JSONObject parse(String body) throws Failure {
@@ -174,7 +173,7 @@ final class DeepSeekBalanceClient {
                         .put("toppedUpBalance", amount(row, "topped_up_balance")));
             }
             return new JSONObject().put("isAvailable", available).put("balanceInfos", balances);
-        } catch (JSONException invalid) { throw new Failure("INVALID_RESPONSE", "DeepSeek 余额数据格式无效，请重试"); }
+        } catch (JSONException invalid) { throw failure("INVALID_RESPONSE", INVALID_MESSAGE); }
     }
 
     private static String amount(JSONObject row, String name) throws JSONException {
@@ -186,10 +185,9 @@ final class DeepSeekBalanceClient {
 
     private static String fingerprint(String key) throws Failure {
         try {
-            byte[] bytes = MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.UTF_8));
-            char[] chars = new char[bytes.length * 2], hex = "0123456789abcdef".toCharArray();
-            for (int i = 0; i < bytes.length; i++) { chars[i * 2] = hex[(bytes[i] & 255) >>> 4]; chars[i * 2 + 1] = hex[bytes[i] & 15]; }
-            return new String(chars);
-        } catch (java.security.NoSuchAlgorithmException unavailable) { throw new Failure("INTERNAL_ERROR", "无法读取 DeepSeek 余额，请重试"); }
+            return IoSupport.sha256Hex(key);
+        } catch (IllegalStateException unavailable) {
+            throw failure("INTERNAL_ERROR", "无法读取 DeepSeek 余额，请重试");
+        }
     }
 }

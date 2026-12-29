@@ -13,9 +13,13 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 /** Shanbay first, personal LLM fallback. Manual taps and pretranslation share the same reservations. */
 final class SentenceService {
+    private static final Pattern RESET_DIGITS = Pattern.compile("\\d{10,13}");
+    private static final Pattern RESET_TZ = Pattern.compile(".*[+-]\\d{2}:\\d{2}$");
+    private static final Pattern RESET_MILLIS = Pattern.compile("\\.\\d+$");
     private final LlmCache cache;
     private final LlmRepository fallback;
     private final ShanbaySseClient shanbay;
@@ -49,19 +53,35 @@ final class SentenceService {
     }
 
     static int words(String text) {
+        if (text == null || text.isEmpty()) return 0;
         int count = 0;
-        for (String word : LlmRepository.WHITESPACE.matcher(text).replaceAll(" ").trim().split(" ")) {
-            if (word.matches(".*[A-Za-z].*")) count++;
+        boolean inToken = false, hasLetter = false, hasLineTerminator = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (LlmRepository.isWhitespace(c)) {
+                if (inToken && hasLetter && !hasLineTerminator) count++;
+                inToken = false;
+                hasLetter = false;
+                hasLineTerminator = false;
+            } else {
+                inToken = true;
+                // Legacy String.matches(".*[A-Za-z].*") fails on tokens containing NEL (\u0085),
+                // the only regex line terminator outside LlmRepository.WHITESPACE.
+                if (c == '\u0085') hasLineTerminator = true;
+                if (!hasLetter && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) hasLetter = true;
+            }
         }
+        if (inToken && hasLetter && !hasLineTerminator) count++;
         return count;
     }
 
     static String validate(String task, String text) {
         if (text == null || text.trim().isEmpty()) throw new IllegalArgumentException("没有要处理的句子");
-        if (text.length() > LlmRepository.MAX_SENTENCE_LENGTH || words(text) > 300) {
+        int wordCount = words(text);
+        if (text.length() > LlmRepository.MAX_SENTENCE_LENGTH || wordCount > 300) {
             throw new IllegalArgumentException("选择内容过长，请缩小到 300 个英文词以内");
         }
-        if (task.equals("analysis") && (words(text) < 10 || words(text) > 120)) {
+        if (task.equals("analysis") && (wordCount < 10 || wordCount > 120)) {
             throw new IllegalArgumentException("长难句分析支持 10–120 个英文词");
         }
         return text; // Preserve every source character for Shanbay's component tiling.
@@ -415,10 +435,15 @@ final class SentenceService {
                 failed || !translations.error.isEmpty() || !analyses.error.isEmpty(), analyses.completed, analyses.cached); }
     }
 
+    private JSONObject readState(String key, long now) {
+        try {
+            String raw = cache.get(key, now);
+            return raw == null ? new JSONObject() : new JSONObject(raw);
+        } catch (JSONException error) { return new JSONObject(); }
+    }
+
     synchronized JSONObject quota(Settings settings) {
-        try { String raw = cache.get("shanbay-state:" + settings.scope, System.currentTimeMillis());
-            return raw == null ? new JSONObject() : new JSONObject(raw); }
-        catch (JSONException error) { return new JSONObject(); }
+        return readState("shanbay-state:" + settings.scope, System.currentTimeMillis());
     }
 
     /** The account endpoint is independent of sentence quota, caches and cooldowns. */
@@ -480,15 +505,13 @@ final class SentenceService {
         account.put("usageAt", state.has("usageAt") ? state.getLong("usageAt") : JSONObject.NULL);
         account.put("resetAt", state.has("resetAt") ? state.getString("resetAt") : JSONObject.NULL);
         JSONObject availability = new JSONObject();
+        long now = System.currentTimeMillis();
         for (String task : new String[]{"analysis", "translation"}) {
             JSONObject selected = state;
-            if (state.optLong("blockedUntil", 0) <= System.currentTimeMillis()) {
-                try {
-                    String raw = cache.get("shanbay-task-state:" + settings.scope + ':' + task, System.currentTimeMillis());
-                    selected = raw == null ? new JSONObject() : new JSONObject(raw);
-                } catch (JSONException invalid) { selected = new JSONObject(); }
+            if (state.optLong("blockedUntil", 0) <= now) {
+                selected = readState("shanbay-task-state:" + settings.scope + ':' + task, now);
             }
-            boolean blocked = selected.optLong("blockedUntil", 0) > System.currentTimeMillis();
+            boolean blocked = selected.optLong("blockedUntil", 0) > now;
             availability.put(task, new JSONObject().put("canRequest", connected && !blocked)
                     .put("code", !connected ? "NO_SESSION" : blocked ? selected.optString("code", "COOLDOWN") : "")
                     .put("reason", !connected ? "尚未连接扇贝" : blocked ? selected.optString("reason", "扇贝暂不可用") : "")
@@ -501,13 +524,11 @@ final class SentenceService {
 
     private synchronized String unavailable(Settings settings, String task) {
         if (settings.cookie == null || settings.cookie.trim().isEmpty()) return "尚未连接扇贝";
-        JSONObject state = quota(settings);
-        if (state.optLong("blockedUntil", 0) > System.currentTimeMillis()) return state.optString("reason", "扇贝暂不可用");
-        try {
-            String raw = cache.get("shanbay-task-state:" + settings.scope + ':' + task, System.currentTimeMillis());
-            JSONObject specific = raw == null ? new JSONObject() : new JSONObject(raw);
-            return specific.optLong("blockedUntil", 0) > System.currentTimeMillis() ? specific.optString("reason", "扇贝暂不可用") : "";
-        } catch (JSONException invalid) { return ""; }
+        long now = System.currentTimeMillis();
+        JSONObject state = readState("shanbay-state:" + settings.scope, now);
+        if (state.optLong("blockedUntil", 0) > now) return state.optString("reason", "扇贝暂不可用");
+        JSONObject specific = readState("shanbay-task-state:" + settings.scope + ':' + task, now);
+        return specific.optLong("blockedUntil", 0) > now ? specific.optString("reason", "扇贝暂不可用") : "";
     }
 
     private synchronized void rememberUsage(Settings settings, Integer percent) throws JSONException {
@@ -540,15 +561,15 @@ final class SentenceService {
         long fallback = now + 15 * 60000;
         try {
             long parsed;
-            if (raw.matches("\\d{10,13}")) { parsed = Long.parseLong(raw); if (raw.length() <= 10) parsed *= 1000; }
+            if (RESET_DIGITS.matcher(raw).matches()) { parsed = Long.parseLong(raw); if (raw.length() <= 10) parsed *= 1000; }
             else {
                 String value = raw;
                 java.util.TimeZone zone = java.util.TimeZone.getTimeZone("Asia/Shanghai");
                 if (value.endsWith("Z")) { zone = java.util.TimeZone.getTimeZone("UTC"); value = value.substring(0, value.length() - 1); }
-                else if (value.matches(".*[+-]\\d{2}:\\d{2}$")) {
+                else if (RESET_TZ.matcher(value).matches()) {
                     zone = java.util.TimeZone.getTimeZone("GMT" + value.substring(value.length() - 6)); value = value.substring(0, value.length() - 6);
                 }
-                value = value.replace('T', ' ').replaceFirst("\\.\\d+$", "");
+                value = RESET_MILLIS.matcher(value.replace('T', ' ')).replaceFirst("");
                 java.text.SimpleDateFormat format = new java.text.SimpleDateFormat(value.length() == 10 ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT);
                 format.setTimeZone(zone); format.setLenient(false);
                 java.text.ParsePosition position = new java.text.ParsePosition(0);

@@ -6,19 +6,22 @@ import android.net.Uri;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -49,6 +52,12 @@ public class LessonStore {
     private final File root;
     private String cachedLibraryFingerprint;
     private String cachedLibraryJson;
+    private String[] cachedChildNames;
+    private long cachedRootMtime;
+    private long cachedDeepCheckNano;
+    private boolean[] cachedChildHasMeta = new boolean[0];
+    private long[] cachedChildMetaMtimes = new long[0];
+    private long[] cachedChildMetaSizes = new long[0];
 
     private LessonStore(Context context) {
         root = new File(context.getFilesDir(), "lessons");
@@ -76,34 +85,92 @@ public class LessonStore {
     private void invalidateLibraryCache() {
         cachedLibraryFingerprint = null;
         cachedLibraryJson = null;
+        cachedChildNames = null;
+        cachedRootMtime = 0L;
+        cachedDeepCheckNano = 0L;
+        cachedChildHasMeta = new boolean[0];
+        cachedChildMetaMtimes = new long[0];
+        cachedChildMetaSizes = new long[0];
+        LessonServer.invalidateLessonContent();
     }
 
     /** Payload consumed by the cherina-pod index page, in exactly its own shape. */
     public synchronized JSONObject libraryData() {
+        String json = libraryDataJson();
+        try {
+            return new JSONObject(json);
+        } catch (Exception ignored) {
+            return new JSONObject();
+        }
+    }
+
+    /** Cached serialized library JSON; avoids re-parsing and re-serializing on cache hits. */
+    public synchronized String libraryDataJson() {
+        String cached = cachedLibraryJson;
+        if (cached != null && cachedChildNames != null) {
+            long now = System.nanoTime();
+            long rootMtimeNow = root.lastModified();
+            if (rootMtimeNow == cachedRootMtime) {
+                if (now - cachedDeepCheckNano < 250_000_000L) return cached;
+                String[] names = root.list();
+                if (names != null) {
+                    Arrays.sort(names);
+                    boolean fresh = Arrays.equals(names, cachedChildNames);
+                    for (int i = 0; fresh && i < names.length; i++) {
+                        MetaStamp nowStamp = metaStamp(new File(root, names[i]));
+                        if (nowStamp.isFile != cachedChildHasMeta[i]
+                                || (nowStamp.isFile && (nowStamp.mtimeNanos != cachedChildMetaMtimes[i]
+                                    || nowStamp.size != cachedChildMetaSizes[i]))) {
+                            fresh = false;
+                        }
+                    }
+                    if (fresh) {
+                        cachedDeepCheckNano = now;
+                        return cached;
+                    }
+                }
+            }
+        }
+        long rootMtime = root.lastModified();
         File[] entries = root.listFiles();
         List<File> ordered = new ArrayList<>();
         if (entries != null) ordered.addAll(Arrays.asList(entries));
-        Collections.sort(ordered, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        StringBuilder fp = new StringBuilder(ordered.size() * 32);
-        for (File dir : ordered) {
-            File meta = new File(dir, "meta.json");
-            if (!meta.isFile()) continue;
-            fp.append(dir.getName()).append(':').append(meta.lastModified()).append(':').append(meta.length()).append(';');
+        Map<File, Long> dirMtimes = new IdentityHashMap<>();
+        for (File child : ordered) {
+            BasicFileAttributes dirAttrs = readAttributes(child);
+            dirMtimes.put(child, dirAttrs == null ? child.lastModified() : dirAttrs.lastModifiedTime().toMillis());
+        }
+        Collections.sort(ordered, (a, b) -> Long.compare(dirMtimes.get(b), dirMtimes.get(a)));
+        String[] childNames = new String[ordered.size()];
+        for (int i = 0; i < ordered.size(); i++) {
+            childNames[i] = ordered.get(i).getName();
+        }
+        Arrays.sort(childNames);
+        boolean[] childHasMeta = new boolean[childNames.length];
+        long[] childMetaMtimes = new long[childNames.length];
+        long[] childMetaSizes = new long[childNames.length];
+        StringBuilder fp = new StringBuilder(childNames.length * 32);
+        for (int i = 0; i < childNames.length; i++) {
+            MetaStamp stamp = metaStamp(new File(root, childNames[i]));
+            childHasMeta[i] = stamp.isFile;
+            childMetaMtimes[i] = stamp.mtimeNanos;
+            childMetaSizes[i] = stamp.size;
+            if (stamp.isFile) {
+                fp.append(childNames[i]).append(':').append(stamp.mtimeNanos).append(':').append(stamp.size).append(';');
+            }
         }
         String fingerprint = fp.toString();
         if (fingerprint.equals(cachedLibraryFingerprint) && cachedLibraryJson != null) {
-            try {
-                return new JSONObject(cachedLibraryJson);
-            } catch (Exception ignored) {
-                invalidateLibraryCache();
-            }
+            rememberMetaFiles(childHasMeta, childMetaMtimes, childMetaSizes, childNames, rootMtime);
+            return cachedLibraryJson;
         }
         List<String> dirNames = new ArrayList<>(ordered.size());
         List<JSONObject> parsed = new ArrayList<>(ordered.size());
         Set<String> superseded = new HashSet<>();
         for (File dir : ordered) {
+            int idx = Arrays.binarySearch(childNames, dir.getName());
+            if (idx < 0 || !childHasMeta[idx]) continue;
             File meta = new File(dir, "meta.json");
-            if (!meta.isFile()) continue;
             try {
                 JSONObject lesson = new JSONObject(readText(meta, 1 << 20));
                 JSONArray aliases = lesson.optJSONArray("legacyIds");
@@ -138,7 +205,45 @@ public class LessonStore {
         }
         cachedLibraryFingerprint = fingerprint;
         cachedLibraryJson = data.toString();
-        return data;
+        rememberMetaFiles(childHasMeta, childMetaMtimes, childMetaSizes, childNames, rootMtime);
+        return cachedLibraryJson;
+    }
+
+    private void rememberMetaFiles(boolean[] hasMeta, long[] mtimes, long[] sizes,
+                                   String[] childNames, long rootMtime) {
+        cachedChildHasMeta = hasMeta;
+        cachedChildMetaMtimes = mtimes;
+        cachedChildMetaSizes = sizes;
+        cachedChildNames = childNames;
+        cachedRootMtime = rootMtime;
+        cachedDeepCheckNano = System.nanoTime();
+    }
+
+    private static final class MetaStamp {
+        final boolean isFile;
+        final long mtimeNanos;
+        final long size;
+
+        MetaStamp(boolean isFile, long mtimeNanos, long size) {
+            this.isFile = isFile;
+            this.mtimeNanos = mtimeNanos;
+            this.size = size;
+        }
+    }
+
+    private static BasicFileAttributes readAttributes(File file) {
+        try {
+            return Files.readAttributes(file.toPath(), BasicFileAttributes.class);
+        } catch (IOException | SecurityException error) {
+            return null;
+        }
+    }
+
+    private static MetaStamp metaStamp(File dir) {
+        BasicFileAttributes attrs = readAttributes(new File(dir, "meta.json"));
+        if (attrs == null || !attrs.isRegularFile()) return new MetaStamp(false, 0L, 0L);
+        return new MetaStamp(true,
+                attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS), attrs.size());
     }
 
     public enum ImportMode { ADD, REPLACE }
@@ -411,28 +516,61 @@ public class LessonStore {
             if (open < 0) return null;
             int close = head.indexOf("</script>", open);
             if (close < 0) return null;
-            String payload = head.substring(open + 1, close).trim();
-            // Drop inlined base64 blobs (data URLs) before parsing: they are the whole size.
-            payload = payload.replaceAll("\"data:[^\"]{" + DATA_URL_MIN + ",}\"", "\"\"");
+            // Drop inlined base64 blobs (data URLs) in one linear pass without copying the
+            // multi-megabyte source string: only the stripped JSON is materialised.
+            String payload = stripDataUrls(head, open + 1, close).trim();
             return new JSONObject(payload);
         } catch (Exception error) {
             return null;
         }
     }
 
+    /** Equivalent to replacing /"data:[^"]{512,}"/ with "" over s[from, to), in O(n) with no regex. */
+    static String stripDataUrls(String s, int from, int to) {
+        StringBuilder out = new StringBuilder(Math.min(to - from, 64 * 1024));
+        int cursor = from;
+        int search = from;
+        while (search < to) {
+            int start = s.indexOf(DATA_URL_PREFIX, search);
+            if (start < 0 || start >= to) break;
+            int close = s.indexOf('"', start + DATA_URL_PREFIX.length());
+            if (close < 0 || close >= to) break;
+            int codePoints = s.codePointCount(start + DATA_URL_PREFIX.length(), close);
+            if (codePoints >= DATA_URL_MIN) {
+                out.append(s, cursor, start).append("\"\"");
+                cursor = close + 1;
+                search = close + 1;
+            } else {
+                // A non-matching close quote can itself open the next match ("data:foo"data:...).
+                search = close;
+            }
+        }
+        out.append(s, cursor, to);
+        return out.toString();
+    }
+
+    private static final String DATA_URL_PREFIX = "\"data:";
+
     // ------------------------------------------------------------------- io
 
     private static String readText(File file, long limit) throws IOException {
         try (InputStream in = new FileInputStream(file)) {
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            byte[] chunk = new byte[16 * 1024];
-            long total = 0;
-            int read;
-            while (total < limit && (read = in.read(chunk, 0, (int) Math.min(chunk.length, limit - total))) > 0) {
-                buffer.write(chunk, 0, read);
+            int capacity = (int) Math.min(limit, Math.max(8192L, file.length()));
+            byte[] bytes = new byte[capacity];
+            int total = 0;
+            while (total < limit) {
+                if (total == bytes.length) {
+                    if (bytes.length >= limit) break;
+                    int next = (int) Math.min(limit, (long) bytes.length * 2);
+                    byte[] grown = new byte[next];
+                    System.arraycopy(bytes, 0, grown, 0, total);
+                    bytes = grown;
+                }
+                int read = in.read(bytes, total, Math.min(bytes.length - total, (int) (limit - total)));
+                if (read < 0) break;
                 total += read;
             }
-            return new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+            return new String(bytes, 0, total, StandardCharsets.UTF_8);
         }
     }
 

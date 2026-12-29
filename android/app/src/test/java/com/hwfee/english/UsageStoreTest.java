@@ -192,4 +192,78 @@ public class UsageStoreTest {
         assertEquals(1, result.getJSONObject("shanbay").getJSONObject("currentSessionStats").getInt("requests"));
         assertEquals("this_install_all_sessions", result.getString("statsScope"));
     }
+
+    @Test public void subThresholdPendingDeltasFlushOnUsageStoreCloseAndCacheCloseWithoutSnapshot() throws Exception {
+        usage.request("shanbay", "scope-x", "扇贝", "translation", true, false, 35, null);
+        usage.request("shanbay", "scope-x", "扇贝", "translation", false, true, 45, null);
+        usage.reuse("shanbay", "scope-x", "扇贝", "translation", true);
+        usage.llm(settings.config, "translation", true, tokenUsage(), 80);
+        usage.pretranslation("scope-x", 8, 6, 2, 6, true, false, 4, 1);
+
+        usage.close();
+        UsageStore reopenedUsage = new UsageStore(cache);
+        JSONObject snapshot = reopenedUsage.snapshot(30, "scope-x");
+        assertEquals(2, snapshot.getJSONObject("shanbay").getJSONObject("stats").getInt("requests"));
+        assertEquals(1, snapshot.getJSONObject("shanbay").getJSONObject("stats").getInt("cancelled"));
+        assertEquals(80, snapshot.getJSONObject("shanbay").getJSONObject("stats").getInt("totalLatencyMs"));
+        assertEquals(1, snapshot.getJSONObject("shanbay").getJSONObject("stats").getInt("joinedRequests"));
+        assertEquals(1, snapshot.getJSONObject("llm").getJSONObject("stats").getInt("requests"));
+        assertEquals(168, snapshot.getJSONObject("llm").getJSONObject("stats").getInt("totalTokens"));
+        assertEquals(1, snapshot.getJSONObject("pretranslation").getInt("runs"));
+        assertEquals(4, snapshot.getJSONObject("pretranslation").getInt("analyzedSentences"));
+        assertEquals(1, snapshot.getJSONObject("pretranslation").getInt("cachedAnalyses"));
+
+        reopenedUsage.reuse("shanbay", "scope-x", "扇贝", "translation", false);
+        reopenedUsage.close();
+        UsageStore hookStore = new UsageStore(cache);
+        hookStore.reuse("shanbay", "scope-x", "扇贝", "translation", false);
+        cache.close(); // close hook flushes pending deltas from `usage` too
+        hookStore.close();
+        open();
+        JSONObject afterReopen = service.usage(settings, 30);
+        assertEquals(2, afterReopen.getJSONObject("shanbay").getJSONObject("stats").getInt("cacheHits"));
+    }
+
+    @Test public void thresholdFlushesPreserveExactCountsAcrossManyMixedKeysAndConcurrentWriters() throws Exception {
+        int threads = 4, perThread = 600;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            java.util.List<Future<?>> futures = new java.util.ArrayList<>();
+            for (int t = 0; t < threads; t++) {
+                final int worker = t;
+                futures.add(pool.submit(() -> {
+                    for (int i = 0; i < perThread; i++) {
+                        usage.reuse("shanbay", "scope-" + (worker % 2), "扇贝", "translation", false);
+                        usage.request("llm", "https://api.example.com", "model-" + worker, "translation",
+                                true, false, 10, null);
+                    }
+                }));
+            }
+            for (Future<?> future : futures) future.get(10, TimeUnit.SECONDS);
+        } finally { pool.shutdownNow(); }
+        JSONObject snapshot = usage.snapshot(30, "scope-0");
+        long totalRequests = snapshot.getJSONObject("llm").getJSONObject("stats").getLong("requests");
+        assertEquals(threads * perThread, totalRequests);
+        long shanbayHits = snapshot.getJSONObject("shanbay").getJSONObject("stats").getLong("cacheHits");
+        assertEquals(threads * perThread, shanbayHits);
+        assertTrue(snapshot.getJSONObject("recording").getBoolean("available"));
+        assertEquals(0, snapshot.getJSONObject("recording").getInt("droppedRecordsSinceStart"));
+    }
+
+    @Test public void lifecycleFlushPersistsSubThresholdDeltasWithoutSnapshotOrClose() throws Exception {
+        usage.reuse("shanbay", "scope-life", "扇贝", "translation", false);
+        usage.reuse("shanbay", "scope-life", "扇贝", "translation", false);
+        usage.flush();
+        LlmCache secondCache = new LlmCache(context);
+        try {
+            long stored = 0;
+            try (android.database.Cursor c = secondCache.getReadableDatabase().query("usage_daily",
+                    new String[]{"metrics"}, "scope=?", new String[]{"scope-life"}, null, null, null)) {
+                while (c.moveToNext()) stored += new JSONObject(c.getString(0)).getLong("cacheHits");
+            }
+            assertEquals(2, stored);
+        } finally {
+            secondCache.close();
+        }
+    }
 }

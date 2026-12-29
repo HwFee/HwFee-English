@@ -1,20 +1,26 @@
 package com.hwfee.english.glass
 
 import android.content.Context
+import android.graphics.Typeface
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.font.FontFamily
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.hwfee.english.Appearance
+import com.hwfee.english.SystemFontsCatalog
+import java.util.concurrent.Executors
 
 /** Compose-side mirror of the tab state the shell pushes through the plugin. */
 object GlassState {
     val selected = mutableIntStateOf(0)
     val hidden = mutableStateOf(false)
+    val hiddenSeq = mutableIntStateOf(0)
     @Volatile var hostInstalled = false
     @Volatile var firstPaintReady = false
     val importBusy = mutableStateOf(false)
@@ -23,6 +29,9 @@ object GlassState {
     val readerCanShrink = mutableStateOf(true)
     val readerCanGrow = mutableStateOf(true)
     val isDark = mutableStateOf(false)
+    val fontFamily = mutableStateOf<FontFamily>(FontFamily.Default)
+    @Volatile private var lastTypeface: Typeface? = null
+    @Volatile private var lastFontFamily: FontFamily = FontFamily.Default
     private var settledHidden: Boolean? = false
     private val waiting = mutableListOf<PluginCall>()
     var plugin: TabBarPlugin? = null
@@ -37,10 +46,10 @@ object GlassState {
     @JvmStatic
     fun persistTab(context: Context, tab: String) {
         if (tab != "listen" && tab != "read") return
-        context.getSharedPreferences(SHELL_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(LAST_TAB_KEY, tab)
-            .apply()
+        val prefs = context.getSharedPreferences(SHELL_PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(LAST_TAB_KEY, null) != tab) {
+            prefs.edit().putString(LAST_TAB_KEY, tab).apply()
+        }
     }
 
     @JvmStatic
@@ -64,9 +73,9 @@ object GlassState {
         finishWaiting(false)
         plugin = owner
         hidden.value = false
+        hiddenSeq.intValue++
         settledHidden = false
         firstPaintReady = false
-        selected.intValue = 0
         importBusy.value = false
         refreshBusy.value = false
         readerChromeVisible.value = false
@@ -103,6 +112,23 @@ object GlassState {
         isDark.value = dark
     }
 
+    @JvmStatic
+    @Synchronized
+    fun updateFont(context: Context) {
+        val option = SystemFontsCatalog.getSelected(context)
+        val typeface = SystemFontsCatalog.resolveTypeface(option)
+        val nextFamily = if (typeface == lastTypeface) {
+            lastFontFamily
+        } else if (option.id == SystemFontsCatalog.DEFAULT_ID || typeface === Typeface.DEFAULT) {
+            FontFamily.Default
+        } else {
+            FontFamily(typeface)
+        }
+        lastTypeface = typeface
+        lastFontFamily = nextFamily
+        if (fontFamily.value !== nextFamily) fontFamily.value = nextFamily
+    }
+
     fun updateNavigationInset(bottom: Int) {
         val next = bottom.coerceAtLeast(0).toFloat()
         if (navInsetPx.floatValue == next) return
@@ -116,6 +142,7 @@ object GlassState {
             settledHidden = null
         }
         hidden.value = value
+        hiddenSeq.intValue++
         if (settledHidden == value) call.resolve(JSObject().put("settled", true))
         else waiting.add(call)
     }
@@ -130,18 +157,21 @@ object GlassState {
 @CapacitorPlugin(name = "TabBar")
 class TabBarPlugin : Plugin() {
     @Volatile private var destroyed = false
+    private val fontExecutor = Executors.newSingleThreadExecutor()
 
     override fun load() {
         activity.runOnUiThread {
             if (!destroyed) {
                 GlassState.attach(this)
                 GlassState.selected.intValue = GlassState.restoreTabIndex(context)
+                GlassState.updateFont(context)
             }
         }
     }
 
     override fun handleOnDestroy() {
         destroyed = true
+        fontExecutor.shutdownNow()
         activity.runOnUiThread { GlassState.detach(this) }
         super.handleOnDestroy()
     }
@@ -220,7 +250,7 @@ class TabBarPlugin : Plugin() {
             }
             val visible = call.getBoolean("visible") ?: false
             if (!visible) {
-                GlassMiniPlayerState.reset()
+                if (GlassMiniPlayerState.state.value.visible) GlassMiniPlayerState.reset()
                 call.resolve()
                 return@runOnUiThread
             }
@@ -230,7 +260,7 @@ class TabBarPlugin : Plugin() {
             val playing = call.getBoolean("playing") ?: false
             val coverLetter = call.getString("coverLetter") ?: "E"
             val artworkPath = call.getString("artwork") ?: call.getString("artworkPath") ?: ""
-            GlassMiniPlayerState.state.value = MiniPlayerSnapshot(
+            val next = MiniPlayerSnapshot(
                 visible = true,
                 title = title,
                 subtitle = subtitle,
@@ -239,6 +269,9 @@ class TabBarPlugin : Plugin() {
                 coverLetter = coverLetter,
                 artworkPath = artworkPath,
             )
+            if (GlassMiniPlayerState.state.value != next) {
+                GlassMiniPlayerState.state.value = next
+            }
             call.resolve()
         }
     }
@@ -257,11 +290,14 @@ class TabBarPlugin : Plugin() {
             }
             val visible = call.getBoolean("visible") ?: false
             if (!visible) {
-                GlassToastState.state.value = GlassToastState.state.value.copy(visible = false, hasUndo = false)
+                val current = GlassToastState.state.value
+                if (current.visible || current.hasUndo) {
+                    GlassToastState.state.value = current.copy(visible = false, hasUndo = false)
+                }
                 call.resolve()
                 return@runOnUiThread
             }
-            GlassToastState.state.value = ToastSnapshot(
+            val next = ToastSnapshot(
                 visible = true,
                 message = call.getString("message") ?: "",
                 detail = call.getString("detail") ?: "",
@@ -269,6 +305,9 @@ class TabBarPlugin : Plugin() {
                 hasUndo = call.getBoolean("hasUndo") ?: false,
                 seq = call.getInt("seq") ?: (GlassToastState.state.value.seq + 1),
             )
+            if (GlassToastState.state.value != next) {
+                GlassToastState.state.value = next
+            }
             call.resolve()
         }
     }
@@ -294,6 +333,51 @@ class TabBarPlugin : Plugin() {
                 call.resolve(JSObject().put("mode", mode).put("dark", dark))
             } catch (error: IllegalArgumentException) {
                 call.reject("Unknown appearance mode", error)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun getFont(call: PluginCall) {
+        val appContext = context.applicationContext
+        fontExecutor.execute {
+            try {
+                val options = SystemFontsCatalog.listFonts()
+                val selected = SystemFontsCatalog.getSelected(appContext)
+                val fonts = JSArray()
+                for (opt in options) {
+                    fonts.put(JSObject(opt.toJson().toString()))
+                }
+                val result = JSObject()
+                    .put("selected", JSObject(selected.toJson().toString()))
+                    .put("fonts", fonts)
+                call.resolve(result)
+            } catch (error: Exception) {
+                call.reject("读取系统字体失败", error)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun setFont(call: PluginCall) {
+        val id = call.getString("id")
+        if (id.isNullOrEmpty()) {
+            call.reject("Missing font id")
+            return
+        }
+        val appContext = context.applicationContext
+        fontExecutor.execute {
+            try {
+                val selected = SystemFontsCatalog.setSelected(appContext, id)
+                val payload = JSObject().put("selected", JSObject(selected.toJson().toString()))
+                activity.runOnUiThread {
+                    if (!destroyed) GlassState.updateFont(appContext)
+                    call.resolve(payload)
+                }
+            } catch (error: IllegalArgumentException) {
+                call.reject("Unknown font id", error)
+            } catch (error: Exception) {
+                call.reject("设置字体失败", error)
             }
         }
     }
